@@ -7,6 +7,31 @@
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-sky-200 min-h-screen flex flex-col" style="background-image: url('{{ asset('images/fondo.jpeg') }}'); background-size: cover; background-position: center; background-repeat: no-repeat;">
+    <script>
+        // Función para ocultar el loader
+        function hideLoader() {
+            const loader = document.getElementById('loader');
+            if (loader) {
+                loader.classList.add('hidden');
+                console.log('Loader hidden');
+            }
+        }
+
+        // Ocultar el loader al cargar la página
+        document.addEventListener('DOMContentLoaded', hideLoader);
+        
+        // Manejar navegación del navegador (botón atrás)
+        window.addEventListener('pageshow', function(e) {
+            // Si la página se carga desde el cache (botón atrás)
+            if (e.persisted) {
+                hideLoader();
+                console.log('Page loaded from cache, loader hidden');
+            }
+        });
+        
+        // Ocultar loader al cargar la página
+        window.addEventListener('load', hideLoader);
+    </script>
     <!-- Loader oculto al inicio -->
     <div id="loader" class="fixed inset-0 flex items-center justify-center bg-white bg-opacity-80 z-50 hidden">
         <div class="flex flex-col items-center">
@@ -39,16 +64,26 @@
                         required
                     >
                 </div>
-                <div class="flex justify-center">
+                <div class="flex justify-center space-x-4">
                     <button type="submit" class="px-8 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-semibold shadow-md">
-                        Buscar
+                        Búsqueda Rápida
                     </button>
+                    <a href="{{ route('search.async') }}" class="px-8 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-semibold shadow-md">
+                        Búsqueda Avanzada
+                    </a>
+                </div>
+                
+                <div class="mt-4 text-center">
+                    <p class="text-sm text-gray-600">
+                        <strong>Búsqueda Rápida:</strong> Resultados inmediatos con paginación<br>
+                        <strong>Búsqueda Avanzada:</strong> Búsqueda simultánea en todas las fuentes con progreso en tiempo real
+                    </p>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- Footer profesional -->
+    <!-- Footer -->
     <footer class="bg-white border-t border-gray-200 py-6 mt-auto">
         <div class="max-w-4xl mx-auto px-6">
             <div class="text-center">

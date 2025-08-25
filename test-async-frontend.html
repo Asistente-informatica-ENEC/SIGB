@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test Async Search</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 p-8">
+    <div class="max-w-4xl mx-auto">
+        <h1 class="text-2xl font-bold mb-4">Test Búsqueda Asíncrona</h1>
+        
+        <button id="testBtn" class="bg-blue-500 text-white px-4 py-2 rounded">
+            Probar Búsqueda
+        </button>
+        
+        <div id="results" class="mt-8 hidden">
+            <div class="border-b border-gray-200 mb-6">
+                <nav class="-mb-px flex space-x-8" id="tabs">
+                    <!-- Tabs se llenarán aquí -->
+                </nav>
+            </div>
+            
+            <div id="content">
+                <!-- Contenido se llenará aquí -->
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const testData = {
+            "gutenberg": {
+                "success": true,
+                "results": [],
+                "count": 0,
+                "source": "gutenberg"
+            },
+            "pubmed": {
+                "success": true,
+                "results": [
+                    {
+                        "id": "123",
+                        "titulo": "Test Article",
+                        "titulo_traducido": "Artículo de Prueba",
+                        "autores": [{"name": "Test Author"}],
+                        "fuente": "Test Journal",
+                        "fecha_pub": "2025",
+                        "source": "pubmed"
+                    }
+                ],
+                "source": "pubmed"
+            },
+            "pmc": {
+                "success": true,
+                "results": [
+                    {
+                        "id": "456",
+                        "titulo": "PMC Test Article",
+                        "titulo_traducido": "Artículo PMC de Prueba",
+                        "autores": [{"name": "PMC Author"}],
+                        "fuente": "PMC Journal",
+                        "fecha_pub": "2025",
+                        "source": "pmc"
+                    }
+                ],
+                "source": "pmc"
+            }
+        };
+
+        function getSourceName(source) {
+            const names = {
+                'gutenberg': 'Project Gutenberg',
+                'pubmed': 'PubMed',
+                'pmc': 'PMC'
+            };
+            return names[source] || source;
+        }
+
+        function renderResult(source, result) {
+            const title = result.titulo_traducido || result.titulo_original || result.titulo || 'Sin título';
+            const originalTitle = result.titulo_original || result.titulo || '';
+            const authors = Array.isArray(result.autores) ? result.autores.map(a => a.name || a).join(', ') : (result.autores || '');
+            
+            return `
+                <div class="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow">
+                    <h4 class="font-semibold text-lg text-gray-800 mb-2">${title}</h4>
+                    ${originalTitle && originalTitle !== title ? `<p class="text-sm text-gray-600 mb-2">Título original: ${originalTitle}</p>` : ''}
+                    ${authors ? `<p class="text-sm text-gray-600 mb-2">Autores: ${authors}</p>` : ''}
+                    ${result.fecha_pub ? `<p class="text-sm text-gray-600 mb-2">Fecha: ${result.fecha_pub}</p>` : ''}
+                    <div class="flex justify-between items-center mt-3">
+                        <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">${getSourceName(source)}</span>
+                        <span class="text-blue-600 text-sm font-medium">Ver detalles →</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderSourceResults(source, data) {
+            console.log(`Rendering results for ${source}:`, data);
+            
+            if (!data || !data.success) {
+                return `
+                    <div class="text-center py-8">
+                        <p class="text-gray-600">Error al buscar en ${getSourceName(source)}</p>
+                    </div>
+                `;
+            }
+
+            if (!data.results || data.results.length === 0) {
+                return `
+                    <div class="text-center py-8">
+                        <p class="text-gray-600">No se encontraron resultados en ${getSourceName(source)}</p>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="space-y-4">
+                    ${data.results.map(result => renderResult(source, result)).join('')}
+                </div>
+            `;
+        }
+
+        function showTabContent(activeSource) {
+            console.log('Switching to tab:', activeSource);
+            
+            // Actualizar tabs
+            document.querySelectorAll('#tabs button').forEach(tab => {
+                const isActive = tab.getAttribute('data-source') === activeSource;
+                tab.className = `py-2 px-4 text-sm font-medium border-b-2 ${
+                    isActive 
+                        ? 'border-blue-500 text-blue-600' 
+                        : 'border-transparent text-gray-500 hover:text-gray-700'
+                }`;
+            });
+            
+            // Mostrar contenido
+            document.querySelectorAll('#content > div').forEach(content => {
+                content.classList.add('hidden');
+            });
+            
+            const targetContent = document.getElementById(`content-${activeSource}`);
+            if (targetContent) {
+                targetContent.classList.remove('hidden');
+                console.log('Showing content for:', activeSource);
+            } else {
+                console.error('Content not found for:', activeSource);
+            }
+        }
+
+        function displayResults(results) {
+            const tabsContainer = document.getElementById('tabs');
+            const contentContainer = document.getElementById('content');
+            
+            tabsContainer.innerHTML = '';
+            contentContainer.innerHTML = '';
+            
+            let firstTab = true;
+            
+            Object.keys(results).forEach(source => {
+                const sourceData = results[source];
+                const resultCount = sourceData.results ? sourceData.results.length : 0;
+                
+                // Crear tab
+                const tab = document.createElement('button');
+                tab.className = `py-2 px-4 text-sm font-medium border-b-2 ${firstTab ? 'border-blue-500 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`;
+                tab.innerHTML = `${getSourceName(source)} (${resultCount})`;
+                tab.setAttribute('data-source', source);
+                tab.onclick = () => showTabContent(source);
+                tabsContainer.appendChild(tab);
+                
+                // Crear contenido
+                const content = document.createElement('div');
+                content.id = `content-${source}`;
+                content.className = firstTab ? 'block' : 'hidden';
+                content.innerHTML = renderSourceResults(source, sourceData);
+                contentContainer.appendChild(content);
+                
+                firstTab = false;
+            });
+            
+            document.getElementById('results').classList.remove('hidden');
+        }
+
+        document.getElementById('testBtn').addEventListener('click', () => {
+            console.log('Testing with data:', testData);
+            displayResults(testData);
+        });
+    </script>
+</body>
+</html>

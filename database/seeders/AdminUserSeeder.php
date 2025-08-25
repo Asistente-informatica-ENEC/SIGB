@@ -17,7 +17,7 @@ class AdminUserSeeder extends Seeder
             $admin = User::create([
                 'name' => 'Administrador',
                 'email' => $adminEmail,
-                'password' => bcrypt('Adminigb1'), // Cambia por una segura
+                'password' => bcrypt('Adminigb1'),  
             ]);
 
             $admin->assignRole('administrador');

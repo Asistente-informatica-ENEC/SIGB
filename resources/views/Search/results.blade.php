@@ -7,6 +7,13 @@
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-sky-200 p-6">
+    <script>
+        // Si existe un loader en el DOM (por navegación atrás), ocultarlo inmediatamente
+        document.addEventListener('DOMContentLoaded', function() {
+            var loader = document.getElementById('loader');
+            if (loader) loader.classList.add('hidden');
+        });
+    </script>
     <div class="max-w-4xl mx-auto bg-white shadow rounded p-6">
         <h1 class="text-2xl font-bold mb-4">Resultados para: "{{ $query }}"</h1>
         <a href="{{ url('/search') }}" class="mt-6 inline-block text-blue-600 hover:underline">
