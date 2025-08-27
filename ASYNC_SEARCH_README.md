@@ -1,6 +1,6 @@
 # Búsquedas Asíncronas - Documentación
 
-### **Búsquedas Verdaderamente Asíncronas**
+### **Búsquedas Asíncronas**
 - **Jobs en cola**: Las búsquedas se ejecutan en segundo plano
 - **Progreso en tiempo real**: Actualización visual del progreso
 - **Búsqueda paralela**: Múltiples APIs consultadas simultáneamente
@@ -66,7 +66,7 @@ PUSHER_APP_SECRET=your_secret
 PUSHER_APP_CLUSTER=your_cluster
 ```
 
-## 📊 Flujo de Búsqueda Asíncrona
+##  Flujo de Búsqueda Asíncrona
 
 ### **1. Inicio de Búsqueda**
 ```
