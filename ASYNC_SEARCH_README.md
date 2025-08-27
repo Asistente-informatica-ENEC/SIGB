@@ -1,20 +1,18 @@
 # Búsquedas Asíncronas - Documentación
 
-## 🚀 Características Implementadas
-
-### ✅ **Búsquedas Verdaderamente Asíncronas**
+### **Búsquedas Verdaderamente Asíncronas**
 - **Jobs en cola**: Las búsquedas se ejecutan en segundo plano
 - **Progreso en tiempo real**: Actualización visual del progreso
 - **Búsqueda paralela**: Múltiples APIs consultadas simultáneamente
 - **Resilencia**: Continúa funcionando aunque fallen algunas APIs
 
-### ✅ **Interfaz de Usuario Mejorada**
+###  **Interfaz de Usuario Mejorada**
 - **Progreso visual**: Barras de progreso y estado por fuente
 - **Resultados en tabs**: Organización clara por fuente de datos
 - **Búsqueda cancelable**: Posibilidad de cancelar búsquedas en progreso
 - **Manejo de errores**: Mensajes claros para diferentes tipos de error
 
-### ✅ **Optimizaciones de Rendimiento**
+###  **Optimizaciones de Rendimiento**
 - **Cache inteligente**: Resultados cacheados por 1 hora
 - **Timeouts configurables**: Evita bloqueos prolongados
 - **Reintentos automáticos**: 2 intentos por job fallido
@@ -140,24 +138,24 @@ Resultados → Cache → Frontend → Visualización
 }
 ```
 
-## 🎯 Ventajas vs Búsqueda Síncrona
+##  Ventajas vs Búsqueda Síncrona
 
 ### **Búsqueda Síncrona (Original)**
-- ✅ Respuesta inmediata
-- ✅ Implementación simple
-- ❌ Bloquea el navegador
-- ❌ Timeout en APIs lentas
-- ❌ Búsquedas secuenciales
+- Respuesta inmediata
+- Implementación simple
+- Bloquea el navegador
+- Timeout en APIs lentas
+-  Búsquedas secuenciales
 
 ### **Búsqueda Asíncrona (Nueva)**
-- ✅ No bloquea el navegador
-- ✅ Búsquedas paralelas
-- ✅ Progreso visual
-- ✅ Resilente a fallos
-- ✅ Mejor experiencia de usuario
-- ❌ Configuración más compleja
+-  No bloquea el navegador
+-  Búsquedas paralelas
+-  Progreso visual
+-  Resilente a fallos
+-  Mejor experiencia de usuario
+-  Configuración más compleja
 
-## 🐛 Troubleshooting
+##  Troubleshooting
 
 ### **Worker no procesa jobs**
 ```bash
@@ -207,25 +205,8 @@ php artisan queue:flush
 - `storage/logs/laravel.log`: Logs generales
 - Buscar por: `search_id`, `async search`, `SearchExternalApisJob`
 
-## 🔮 Futuras Mejoras
 
-### **Posibles Extensiones**
-1. **WebSockets reales**: Pusher/Socket.io para updates instantáneos
-2. **Cache distribuido**: Redis para múltiples workers
-3. **Métricas avanzadas**: Dashboard de rendimiento
-4. **Búsqueda por lotes**: Múltiples términos simultáneos
-5. **Filtros avanzados**: Por fecha, tipo, idioma
-6. **Exportación**: PDF/Excel de resultados
-7. **Historial**: Búsquedas guardadas por usuario
-
-### **Optimizaciones Técnicas**
-1. **Circuit breaker**: Para APIs que fallan frecuentemente
-2. **Rate limiting**: Control de frecuencia por usuario
-3. **Compresión**: Resultados comprimidos en cache
-4. **CDN**: Assets estáticos optimizados
-5. **Database indexing**: Índices para búsquedas rápidas
-
-## 📝 Notas de Desarrollo
+##  Notas de Desarrollo
 
 - **Timeout de jobs**: 120 segundos (configurable)
 - **Reintentos**: 2 intentos por job
@@ -233,11 +214,3 @@ php artisan queue:flush
 - **Cola dedicada**: 'searches' para separar del tráfico general
 - **Memoria límite**: 512MB por worker (configurable)
 
-## 🤝 Contribución
-
-Para agregar nuevas fuentes de datos:
-
-1. Extender `SearchExternalApisJob`
-2. Agregar método `searchNewSource()`
-3. Actualizar frontend para mostrar nueva fuente
-4. Agregar tests correspondientes
