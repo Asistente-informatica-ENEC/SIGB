@@ -3,7 +3,7 @@
 ### **Búsquedas Asíncronas**
 - **Jobs en cola**: Las búsquedas se ejecutan en segundo plano
 - **Progreso en tiempo real**: Actualización visual del progreso
-- **Búsqueda paralela**: Múltiples APIs consultadas simultáneamente
+- **Búsqueda en segundo plano**: las fuentes se consultan una tras otra; los términos de Gutenberg, en paralelo
 - **Resilencia**: Continúa funcionando aunque fallen algunas APIs
 
 ###  **Interfaz de Usuario Mejorada**
@@ -16,7 +16,7 @@
 - **Cache inteligente**: Resultados cacheados por 1 hora
 - **Timeouts configurables**: Evita bloqueos prolongados
 - **Reintentos automáticos**: 2 intentos por job fallido
-- **Cola dedicada**: Cola 'searches' específica para búsquedas
+- **Cola**: las búsquedas usan la cola 'default'
 
 ## 🛠️ Configuración y Uso
 
@@ -149,7 +149,7 @@ Resultados → Cache → Frontend → Visualización
 
 ### **Búsqueda Asíncrona (Nueva)**
 -  No bloquea el navegador
--  Búsquedas paralelas
+-  Búsquedas en segundo plano
 -  Progreso visual
 -  Resilente a fallos
 -  Mejor experiencia de usuario
@@ -167,7 +167,7 @@ php artisan config:clear
 php artisan cache:clear
 
 # Verificar jobs en cola
-php artisan queue:monitor searches
+php artisan queue:monitor default
 ```
 
 ### **Búsquedas no aparecen**
@@ -189,7 +189,7 @@ php artisan queue:failed
 ### **Comandos Útiles**
 ```bash
 # Ver jobs en cola
-php artisan queue:monitor searches
+php artisan queue:monitor default
 
 # Ver jobs fallidos
 php artisan queue:failed
@@ -211,6 +211,6 @@ php artisan queue:flush
 - **Timeout de jobs**: 120 segundos (configurable)
 - **Reintentos**: 2 intentos por job
 - **Cache TTL**: 1 hora para resultados
-- **Cola dedicada**: 'searches' para separar del tráfico general
+- **Cola**: 'default' (la que procesan todos los scripts de arranque)
 - **Memoria límite**: 512MB por worker (configurable)
 

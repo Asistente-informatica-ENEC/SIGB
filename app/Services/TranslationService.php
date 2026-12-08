@@ -6,78 +6,122 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\RequestException;
 use App\Exceptions\TranslationServiceException;
 
 class TranslationService
 {
-    protected $translationApiUrl;
-    protected $defaultTimeout;
-    protected $cacheTimeout;
+    /** Longitud máxima (en caracteres) de un texto en una sola petición. */
+    public const MAX_TEXT_LENGTH = 10000;
+
+    /** Máximo de textos por petición en traducciones por lote. */
+    protected const BATCH_SIZE = 25;
+
+    protected string $translationApiUrl;
+    protected int $defaultTimeout;
+    protected int $cacheTimeout;
+    protected ?string $apiKey;
 
     public function __construct()
     {
-        $this->translationApiUrl = env('LIBRETRANSLATE_URL', 'http://localhost:5001');
-        $this->defaultTimeout = env('LIBRETRANSLATE_TIMEOUT', 30);
+        // Se lee de config/ y no de env(): con la configuración cacheada
+        // (php artisan config:cache) env() devuelve null fuera de config/.
+        $this->translationApiUrl = rtrim((string) config('services.libretranslate.url', 'http://localhost:5001'), '/');
+        $this->defaultTimeout = (int) config('services.libretranslate.timeout', 30);
+        $this->apiKey = config('services.libretranslate.api_key') ?: null;
         $this->cacheTimeout = 86400; // 24 horas
     }
 
     /**
-     * Verifica si el servicio de traducción está disponible
+     * Verifica si el servicio de traducción está disponible.
+     *
+     * El resultado se recuerda unos segundos para no preguntar al traductor
+     * antes de cada texto: una búsqueda traduce decenas de títulos.
      */
     public function isAvailable(): bool
     {
+        $cached = Cache::get($this->availabilityCacheKey());
+        if ($cached !== null) {
+            return (bool) $cached;
+        }
+
         try {
-            $response = Http::timeout(5)->get($this->translationApiUrl . '/languages');
-            return $response->successful();
-        } catch (ConnectionException $e) {
-            Log::warning('Translation service connection timeout: ' . $e->getMessage());
-            return false;
+            $available = Http::connectTimeout(3)->timeout(5)
+                ->get($this->translationApiUrl . '/languages')
+                ->successful();
         } catch (\Exception $e) {
             Log::warning('Translation service not available: ' . $e->getMessage());
-            return false;
+            $available = false;
         }
+
+        $this->rememberAvailability($available);
+
+        return $available;
     }
 
     /**
-     * Detecta el idioma de un texto
+     * Detecta el idioma de un texto. Si no se puede detectar devuelve 'es'.
      */
     public function detectLanguage(string $text): string
     {
+        return $this->detect($text) ?? 'es';
+    }
+
+    /**
+     * Detecta el idioma de un texto, o null si el traductor no pudo responder.
+     *
+     * Solo se guardan en caché las detecciones reales. Antes también se
+     * guardaba el valor por defecto, y un fallo puntual del traductor dejaba
+     * el texto marcado como "español" (y por tanto sin traducir) durante 24 horas.
+     */
+    protected function detect(string $text): ?string
+    {
+        $text = trim($text);
+        if ($text === '') {
+            return null;
+        }
+
         $cacheKey = 'detect_' . md5($text);
-        
-        return Cache::remember($cacheKey, $this->cacheTimeout, function() use ($text) {
-            if (!$this->isAvailable()) {
-                Log::info('Translation service not available, using default language');
-                return 'es'; // Fallback por defecto
+        $cached = Cache::get($cacheKey);
+        if (is_string($cached) && $cached !== '') {
+            return $cached;
+        }
+
+        if (!$this->isAvailable()) {
+            return null;
+        }
+
+        try {
+            $response = Http::timeout($this->defaultTimeout)
+                ->post($this->translationApiUrl . '/detect', $this->withApiKey(['q' => $text]));
+
+            if (!$response->successful()) {
+                Log::warning('Language detection failed', [
+                    'status' => $response->status(),
+                    'text_length' => mb_strlen($text),
+                ]);
+                return null;
             }
 
-            try {
-                $response = Http::timeout($this->defaultTimeout)
-                    ->post($this->translationApiUrl . '/detect', ['q' => $text]);
-                
-                if (!$response->successful()) {
-                    Log::warning('Language detection failed', [
-                        'status' => $response->status(),
-                        'text_length' => strlen($text)
-                    ]);
-                    return 'es';
-                }
-                
-                $result = $response->json();
-                return $result[0]['language'] ?? 'es';
-                
-            } catch (ConnectionException $e) {
-                Log::warning('Language detection timeout', ['text_length' => strlen($text)]);
-                return 'es';
-            } catch (\Exception $e) {
-                Log::error('Language detection unexpected error', [
-                    'error' => $e->getMessage(),
-                    'text_length' => strlen($text)
-                ]);
-                return 'es';
+            $language = $response->json('0.language');
+            if (!is_string($language) || $language === '') {
+                return null;
             }
-        });
+
+            Cache::put($cacheKey, $language, $this->cacheTimeout);
+
+            return $language;
+
+        } catch (ConnectionException $e) {
+            $this->rememberAvailability(false);
+            Log::warning('Language detection timeout', ['text_length' => mb_strlen($text)]);
+            return null;
+        } catch (\Exception $e) {
+            Log::error('Language detection unexpected error', [
+                'error' => $e->getMessage(),
+                'text_length' => mb_strlen($text),
+            ]);
+            return null;
+        }
     }
 
     /**
@@ -85,19 +129,19 @@ class TranslationService
      */
     public function translate(string $text, string $targetLanguage = 'es', ?string $sourceLanguage = null): string
     {
-        // Validaciones básicas
-        if (empty(trim($text))) {
+        if (trim($text) === '') {
             return $text;
         }
 
-        // Validar longitud del texto
-        if (strlen($text) > 10000) {
-            throw TranslationServiceException::textTooLong(strlen($text));
+        $length = mb_strlen($text);
+        if ($length > self::MAX_TEXT_LENGTH) {
+            throw TranslationServiceException::textTooLong($length, self::MAX_TEXT_LENGTH);
         }
 
-        // Detectar idioma origen si no se proporciona
+        // Detectar idioma origen si no se proporciona. Si la detección falla
+        // se deja que LibreTranslate lo detecte por su cuenta ('auto').
         if (!$sourceLanguage) {
-            $sourceLanguage = $this->detectLanguage(substr($text, 0, 1000));
+            $sourceLanguage = $this->detect(mb_substr($text, 0, 1000)) ?? 'auto';
         }
 
         // Si ya está en el idioma destino, no traducir
@@ -106,97 +150,162 @@ class TranslationService
         }
 
         $cacheKey = $this->getTranslationCacheKey($text, $sourceLanguage, $targetLanguage);
-        
-        return Cache::remember($cacheKey, $this->cacheTimeout, function() use ($text, $sourceLanguage, $targetLanguage) {
-            if (!$this->isAvailable()) {
-                Log::warning('LibreTranslate service not available', [
-                    'url' => $this->translationApiUrl,
-                    'source' => $sourceLanguage,
-                    'target' => $targetLanguage
-                ]);
-                throw TranslationServiceException::serviceUnavailable();
-            }
+        $cached = Cache::get($cacheKey);
+        if (is_string($cached)) {
+            return $cached;
+        }
 
-            Log::info('Starting translation', [
+        if (!$this->isAvailable()) {
+            Log::warning('LibreTranslate service not available', [
                 'url' => $this->translationApiUrl,
                 'source' => $sourceLanguage,
                 'target' => $targetLanguage,
-                'text_length' => strlen($text)
             ]);
+            throw TranslationServiceException::serviceUnavailable();
+        }
 
-            try {
-                $requestData = [
+        $translated = $this->requestTranslation($text, $sourceLanguage, $targetLanguage);
+        if (!is_string($translated)) {
+            throw new TranslationServiceException('Unexpected translation response', $sourceLanguage, $targetLanguage, $length, 502);
+        }
+
+        Cache::put($cacheKey, $translated, $this->cacheTimeout);
+
+        return $translated;
+    }
+
+    /**
+     * Traduce varios textos del mismo idioma en una sola petición.
+     *
+     * Devuelve un arreglo con las mismas claves que $texts. El idioma de
+     * origen debe indicarse: con 'auto' LibreTranslate detecta un único
+     * idioma para todo el lote y devuelve sin traducir los que no coinciden.
+     *
+     * @param  array<int|string, string>  $texts
+     * @return array<int|string, string>
+     */
+    public function translateBatch(array $texts, string $targetLanguage = 'es', string $sourceLanguage = 'en'): array
+    {
+        $result = [];
+        $pending = []; // texto => claves de caché
+
+        foreach ($texts as $key => $text) {
+            $text = (string) $text;
+            $result[$key] = $text;
+
+            if (trim($text) === '' || $sourceLanguage === $targetLanguage || mb_strlen($text) > self::MAX_TEXT_LENGTH) {
+                continue;
+            }
+
+            $cached = Cache::get($this->getTranslationCacheKey($text, $sourceLanguage, $targetLanguage));
+            if (is_string($cached)) {
+                $result[$key] = $cached;
+                continue;
+            }
+
+            $pending[$text][] = $key;
+        }
+
+        if (empty($pending)) {
+            return $result;
+        }
+
+        if (!$this->isAvailable()) {
+            throw TranslationServiceException::serviceUnavailable();
+        }
+
+        foreach (array_chunk(array_keys($pending), self::BATCH_SIZE) as $chunk) {
+            // array_keys convierte en enteros los textos puramente numéricos.
+            $chunk = array_map('strval', $chunk);
+            $translated = $this->requestTranslation($chunk, $sourceLanguage, $targetLanguage);
+
+            if (!is_array($translated) || count($translated) !== count($chunk)) {
+                throw new TranslationServiceException('Unexpected batch translation response', $sourceLanguage, $targetLanguage, 0, 502);
+            }
+
+            foreach ($chunk as $i => $original) {
+                $translation = is_string($translated[$i] ?? null) ? $translated[$i] : $original;
+                Cache::put($this->getTranslationCacheKey($original, $sourceLanguage, $targetLanguage), $translation, $this->cacheTimeout);
+
+                foreach ($pending[$original] as $key) {
+                    $result[$key] = $translation;
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Envía una petición de traducción a LibreTranslate.
+     *
+     * @param  string|array<int, string>  $text
+     * @return string|array<int, string>|null
+     */
+    protected function requestTranslation(string|array $text, string $sourceLanguage, string $targetLanguage): string|array|null
+    {
+        $textLength = is_array($text) ? array_sum(array_map('mb_strlen', $text)) : mb_strlen($text);
+
+        try {
+            $response = Http::timeout($this->defaultTimeout)
+                ->post($this->translationApiUrl . '/translate', $this->withApiKey([
                     'q' => $text,
                     'source' => $sourceLanguage,
                     'target' => $targetLanguage,
                     'format' => 'text',
-                ];
+                ]));
+        } catch (ConnectionException $e) {
+            $this->rememberAvailability(false);
+            Log::warning('Translation connection timeout', [
+                'source' => $sourceLanguage,
+                'target' => $targetLanguage,
+                'text_length' => $textLength,
+            ]);
+            throw TranslationServiceException::translationTimeout($sourceLanguage, $targetLanguage, $textLength);
+        } catch (\Exception $e) {
+            Log::error('Translation unexpected error', [
+                'error' => $e->getMessage(),
+                'source' => $sourceLanguage,
+                'target' => $targetLanguage,
+                'text_length' => $textLength,
+            ]);
+            throw new TranslationServiceException('Unexpected translation error', $sourceLanguage, $targetLanguage, $textLength, 500, $e);
+        }
 
-                // Agregar API key si está configurada
-                $apiKey = env('LIBRETRANSLATE_API_KEY');
-                if (!empty($apiKey)) {
-                    $requestData['api_key'] = $apiKey;
-                }
+        if (!$response->successful()) {
+            $error = (string) ($response->json('error') ?? '');
 
-                $response = Http::timeout($this->defaultTimeout)
-                    ->post($this->translationApiUrl . '/translate', $requestData);
+            Log::warning('Translation request failed', [
+                'status' => $response->status(),
+                'error' => $error,
+                'source' => $sourceLanguage,
+                'target' => $targetLanguage,
+                'text_length' => $textLength,
+            ]);
 
-                if (!$response->successful()) {
-                    $context = [
-                        'status' => $response->status(),
-                        'source' => $sourceLanguage,
-                        'target' => $targetLanguage,
-                        'text_length' => strlen($text)
-                    ];
-                    
-                    Log::warning('Translation request failed', $context);
-                    
-                    if ($response->status() === 400) {
-                        throw TranslationServiceException::unsupportedLanguage($sourceLanguage);
-                    }
-                    
-                    throw TranslationServiceException::serviceUnavailable();
-                }
-                
-                $result = $response->json();
-                return $result['translatedText'] ?? $text;
-                
-            } catch (ConnectionException $e) {
-                Log::warning('Translation connection timeout', [
-                    'source' => $sourceLanguage,
-                    'target' => $targetLanguage,
-                    'text_length' => strlen($text)
-                ]);
-                throw TranslationServiceException::translationTimeout($sourceLanguage, $targetLanguage, strlen($text));
-                
-            } catch (TranslationServiceException $e) {
-                throw $e;
-                
-            } catch (\Exception $e) {
-                Log::error('Translation unexpected error', [
-                    'error' => $e->getMessage(),
-                    'source' => $sourceLanguage,
-                    'target' => $targetLanguage,
-                    'text_length' => strlen($text)
-                ]);
-                throw new TranslationServiceException(
-                    'Unexpected translation error', 
-                    $sourceLanguage, 
-                    $targetLanguage, 
-                    strlen($text), 
-                    500, 
-                    $e
-                );
+            // LibreTranslate responde 400 tanto para idiomas no soportados
+            // como para otros errores de la petición (p. ej. límite de texto).
+            if ($response->status() === 400 && str_contains($error, 'not supported')) {
+                throw TranslationServiceException::unsupportedLanguage($sourceLanguage);
             }
-        });
-    } 
-   /**
-     * Traduce múltiples textos a diferentes idiomas de forma asíncrona
+
+            if ($response->status() === 400) {
+                throw new TranslationServiceException($error ?: 'Invalid translation request', $sourceLanguage, $targetLanguage, $textLength, 422);
+            }
+
+            throw TranslationServiceException::serviceUnavailable();
+        }
+
+        return $response->json('translatedText');
+    }
+
+    /**
+     * Traduce un texto a varios idiomas
      */
     public function translateToMultipleLanguages(string $text, array $targetLanguages): array
     {
         $translations = [];
-        $sourceLanguage = $this->detectLanguage(substr($text, 0, 1000));
+        $sourceLanguage = $this->detect(mb_substr($text, 0, 1000)) ?? 'auto';
 
         foreach ($targetLanguages as $language) {
             $translations[$language] = $this->translate($text, $language, $sourceLanguage);
@@ -206,29 +315,39 @@ class TranslationService
     }
 
     /**
-     * Traduce texto largo dividiéndolo en chunks para evitar límites de API
+     * Traduce texto largo por partes, conservando los párrafos.
      */
     public function translateLongText(string $text, string $targetLanguage = 'es', int $chunkSize = 2000): string
     {
         $text = trim($text);
-        
-        // Si el texto es corto, usar traducción normal
-        if (strlen($text) <= $chunkSize) {
+
+        if (mb_strlen($text) <= $chunkSize) {
             return $this->translate($text, $targetLanguage);
         }
 
-        $chunks = $this->splitTextIntoChunks($text, $chunkSize);
-        $translatedChunks = [];
-        $sourceLanguage = $this->detectLanguage(substr($text, 0, 1000));
-
-        foreach ($chunks as $chunk) {
-            $translatedChunks[] = $this->translate($chunk, $targetLanguage, $sourceLanguage);
-            
-            // Pequeña pausa para no sobrecargar la API
-            usleep(100000); // 0.1 segundos
+        $sourceLanguage = $this->detect(mb_substr($text, 0, 1000)) ?? 'auto';
+        if ($sourceLanguage === $targetLanguage) {
+            return $text;
         }
 
-        return implode(' ', $translatedChunks);
+        // Los índices pares son párrafos; los impares, los saltos que los separan.
+        $parts = preg_split('/(\R\s*\R)/u', $text, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [$text];
+        $translated = '';
+
+        foreach ($parts as $index => $part) {
+            if ($index % 2 === 1) {
+                $translated .= $part;
+                continue;
+            }
+
+            $chunks = [];
+            foreach ($this->splitTextIntoChunks($part, $chunkSize) as $chunk) {
+                $chunks[] = $this->translate($chunk, $targetLanguage, $sourceLanguage);
+            }
+            $translated .= implode(' ', $chunks);
+        }
+
+        return $translated;
     }
 
     /**
@@ -237,8 +356,8 @@ class TranslationService
     public function translateFragment(string $text, int $start, int $length, string $targetLanguage = 'es'): array
     {
         $fragment = mb_substr($text, $start, $length);
-        
-        if (empty($fragment)) {
+
+        if (trim($fragment) === '') {
             return [
                 'translated' => '',
                 'start' => $start,
@@ -250,7 +369,7 @@ class TranslationService
 
         try {
             $translated = $this->translate($fragment, $targetLanguage);
-            $progress = min(100, (($start + $length) / strlen($text)) * 100);
+            $progress = min(100, (($start + $length) / max(1, mb_strlen($text))) * 100);
 
             return [
                 'translated' => $translated,
@@ -270,30 +389,83 @@ class TranslationService
     }
 
     /**
-     * Divide texto en chunks sin cortar palabras
+     * Divide un texto en partes de hasta $chunkSize caracteres, cortando
+     * entre oraciones (o entre palabras si una oración es demasiado larga).
      */
     protected function splitTextIntoChunks(string $text, int $chunkSize): array
     {
-        $chunks = [];
-        $start = 0;
-        $length = strlen($text);
-
-        while ($start < $length) {
-            $chunk = mb_substr($text, $start, $chunkSize);
-
-            // Buscar último espacio para no cortar palabras
-            $lastSpace = mb_strrpos($chunk, ' ');
-            if ($lastSpace !== false && ($start + $chunkSize) < $length) {
-                $chunk = mb_substr($text, $start, $lastSpace);
-                $start += $lastSpace + 1; // +1 para saltar el espacio
-            } else {
-                $start += $chunkSize;
-            }
-
-            $chunks[] = trim($chunk);
+        $text = trim($text);
+        if ($text === '') {
+            return [];
+        }
+        if (mb_strlen($text) <= $chunkSize) {
+            return [$text];
         }
 
-        return array_filter($chunks); // Remover chunks vacíos
+        $sentences = preg_split('/(?<=[.!?;:])\s+/u', $text) ?: [$text];
+        $chunks = [];
+        $current = '';
+
+        foreach ($sentences as $sentence) {
+            // Una oración más larga que el límite se parte por palabras.
+            $pieces = mb_strlen($sentence) > $chunkSize
+                ? $this->splitByWords($sentence, $chunkSize)
+                : [$sentence];
+
+            foreach ($pieces as $piece) {
+                $candidate = $current === '' ? $piece : $current . ' ' . $piece;
+
+                if (mb_strlen($candidate) > $chunkSize && $current !== '') {
+                    $chunks[] = $current;
+                    $current = $piece;
+                } else {
+                    $current = $candidate;
+                }
+            }
+        }
+
+        if ($current !== '') {
+            $chunks[] = $current;
+        }
+
+        return $chunks;
+    }
+
+    /**
+     * Parte un texto por palabras en trozos de hasta $chunkSize caracteres.
+     */
+    protected function splitByWords(string $text, int $chunkSize): array
+    {
+        $pieces = [];
+        $current = '';
+
+        foreach (preg_split('/\s+/u', $text) ?: [$text] as $word) {
+            // Una "palabra" más larga que el límite se corta sin más.
+            if (mb_strlen($word) > $chunkSize) {
+                if ($current !== '') {
+                    $pieces[] = $current;
+                    $current = '';
+                }
+                foreach (mb_str_split($word, $chunkSize) as $part) {
+                    $pieces[] = $part;
+                }
+                continue;
+            }
+
+            $candidate = $current === '' ? $word : $current . ' ' . $word;
+            if (mb_strlen($candidate) > $chunkSize) {
+                $pieces[] = $current;
+                $current = $word;
+            } else {
+                $current = $candidate;
+            }
+        }
+
+        if ($current !== '') {
+            $pieces[] = $current;
+        }
+
+        return $pieces;
     }
 
     /**
@@ -302,6 +474,28 @@ class TranslationService
     protected function getTranslationCacheKey(string $text, string $source, string $target): string
     {
         return 'translation_' . md5($text . '_' . $source . '_' . $target);
+    }
+
+    protected function availabilityCacheKey(): string
+    {
+        return 'libretranslate_available_' . md5($this->translationApiUrl);
+    }
+
+    /**
+     * Recuerda si el traductor responde: 30 s si está arriba, 15 s si está caído.
+     */
+    protected function rememberAvailability(bool $available): void
+    {
+        Cache::put($this->availabilityCacheKey(), $available ? 1 : 0, $available ? 30 : 15);
+    }
+
+    protected function withApiKey(array $payload): array
+    {
+        if ($this->apiKey) {
+            $payload['api_key'] = $this->apiKey;
+        }
+
+        return $payload;
     }
 
     /**
@@ -334,10 +528,10 @@ class TranslationService
     {
         try {
             Log::info('Testing LibreTranslate connection', ['url' => $this->translationApiUrl]);
-            
+
             // Probar endpoint de idiomas
             $response = Http::timeout(10)->get($this->translationApiUrl . '/languages');
-            
+
             if (!$response->successful()) {
                 return [
                     'success' => false,
@@ -345,12 +539,13 @@ class TranslationService
                     'url' => $this->translationApiUrl
                 ];
             }
-            
+
             $languages = $response->json();
-            
+            $this->rememberAvailability(true);
+
             // Probar traducción simple
             $testTranslation = $this->translate('hello', 'es', 'en');
-            
+
             return [
                 'success' => true,
                 'url' => $this->translationApiUrl,
@@ -358,13 +553,13 @@ class TranslationService
                 'test_translation' => $testTranslation,
                 'available_languages' => array_slice(array_column($languages, 'code'), 0, 10)
             ];
-            
+
         } catch (\Exception $e) {
             Log::error('LibreTranslate connection test failed', [
                 'url' => $this->translationApiUrl,
                 'error' => $e->getMessage()
             ]);
-            
+
             return [
                 'success' => false,
                 'error' => $e->getMessage(),

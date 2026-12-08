@@ -14,7 +14,7 @@
             </h1>
 
             {{-- Metadatos del artículo PubMed y Project Gutenberg --}}
-            @if(isset($titulo_traducido) || isset($doi) || isset($autores) || isset($year) || isset($institucion) || isset($temas) || isset($idioma))
+            @if(!empty($titulo_traducido) || !empty($doi) || !empty($autores) || !empty($year) || !empty($institucion) || !empty($temas) || !empty($idioma) || !empty($enlace_original))
                 <div class="mb-6 p-4 bg-gray-50 border border-gray-200 rounded-lg">
                     <ul class="text-base text-gray-800 space-y-1">
                         @if(!empty($titulo_traducido))
@@ -39,11 +39,15 @@
                         @if(!empty($idioma))
                             <li><span class="font-semibold">Idioma:</span> {{ strtoupper($idioma) }}</li>
                         @endif
+                        @if(!empty($enlace_original))
+                            <li><a href="{{ $enlace_original }}" class="text-blue-700 underline" target="_blank" rel="noopener">Ver en la fuente original</a></li>
+                        @endif
                     </ul>
                 </div>
             @endif
 
             {{-- Controles de traducción --}}
+            @if(!empty($contenido))
             <div class="mb-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
                 <div class="flex items-center justify-between mb-4">
                     <h3 class="text-lg font-semibold text-blue-800">Opciones de traducción</h3>
@@ -69,26 +73,24 @@
                     <p id="progress-message" class="text-sm text-gray-600 mt-2">Iniciando traducción...</p>
                 </div>
             </div>
+            @endif
 
             {{-- Contenido del texto --}}
             <div id="content-container">
                 @if(!empty($contenido))
-                    <div class="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg">
-                        <div class="flex items-center">
-                            <svg class="w-5 h-5 text-green-500 mr-2" fill="currentColor" viewBox="0 0 20 20">
-                                <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"></path>
-                            </svg>
-                            <span class="text-green-800 font-medium">Contenido cargado correctamente</span>
+                    @if(!empty($aviso))
+                        <div class="mb-4 p-4 bg-yellow-50 border border-yellow-200 rounded-lg text-yellow-800" role="alert">
+                            {{ $aviso }}
                         </div>
-                    </div>
-                    <div id="texto-original" class="whitespace-pre-wrap break-words text-justify shadow">{{ $contenido }}</div>
-                    <div id="texto-traducido" class="whitespace-pre-wrap break-words hidden text-justify shadow">{{ $contenido }}</div>
+                    @endif
+                    <div id="texto-original" class="whitespace-pre-wrap break-words text-justify shadow" data-origen="{{ $idioma_contenido ?? ($idioma ?? '') }}">{{ $contenido }}</div>
+                    <div id="texto-traducido" class="whitespace-pre-wrap break-words hidden text-justify shadow"></div>
                 @else
                     <div class="text-center py-8">
                         <svg class="w-16 h-16 text-gray-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
                         </svg>
-                        <p class="text-gray-500 text-lg">No se pudo cargar el contenido del recurso.</p>
+                        <p class="text-gray-500 text-lg">{{ $mensaje ?? 'No se pudo cargar el contenido del recurso.' }}</p>
                         <a href="javascript:history.back()" class="mt-4 inline-block text-blue-600 hover:underline">← Volver a los resultados</a>
                     </div>
                 @endif
@@ -164,17 +166,135 @@
             const selectionProgressMessage = document.getElementById('selection-progress-message');
             const cancelSelectionTranslate = document.getElementById('cancel-selection-translate');
             
+            // Sin contenido no hay nada que traducir (ni controles en la página).
+            if (!textoOriginal || !textoTraducido || !btnTraducirTodo) {
+                return;
+            }
+
+            const URL_TRADUCIR = '{{ route("public-search.traducir") }}';
+            const TOKEN = '{{ csrf_token() }}';
+            const MAX_FRAGMENTO = 1500;      // caracteres por petición
+            const MAX_SELECCION = 5000;      // límite del servidor por fragmento
+
             const textoCompleto = textoOriginal.textContent;
-            let traduccionCompleta = '';
+            // Idioma del texto: lo informa la fuente o lo detecta el servidor
+            // con el primer fragmento, y se reutiliza en los siguientes.
+            let idiomaOrigen = textoOriginal.dataset.origen || null;
+            let traduccionLista = false;
             let traduccionEnProgreso = false;
+            let cancelarTraduccion = false;
             let seleccionEnProgreso = false;
             let cancelarSeleccion = false;
+
+            const esperar = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+            // Parte un párrafo largo entre oraciones (o entre palabras si hace falta).
+            function partirParrafo(parrafo) {
+                const trozos = [];
+                let actual = '';
+                const agregar = (pieza) => {
+                    if (actual && (actual + pieza).length > MAX_FRAGMENTO) {
+                        trozos.push(actual.trim());
+                        actual = '';
+                    }
+                    actual += pieza;
+                };
+
+                (parrafo.match(/[^.!?;:]+[.!?;:]*\s*|[.!?;:]+\s*/g) || [parrafo]).forEach(oracion => {
+                    if (oracion.length > MAX_FRAGMENTO) {
+                        oracion.split(/(\s+)/).forEach(agregar);
+                    } else {
+                        agregar(oracion);
+                    }
+                });
+
+                if (actual.trim()) {
+                    trozos.push(actual.trim());
+                }
+                return trozos;
+            }
+
+            // Agrupa párrafos completos en fragmentos de hasta MAX_FRAGMENTO
+            // caracteres. Nunca se corta una palabra ni una oración a la mitad.
+            function dividirEnFragmentos(texto) {
+                const parrafos = texto
+                    .split(/\n\s*\n/)
+                    // Los textos de Gutenberg traen saltos de línea fijos dentro del párrafo.
+                    .map(parrafo => parrafo.replace(/\s*\n\s*/g, ' ').trim())
+                    .filter(Boolean);
+
+                const fragmentos = [];
+                let grupo = [];
+                let largo = 0;
+                const cerrarGrupo = () => {
+                    if (grupo.length) {
+                        fragmentos.push(grupo.join('\n\n'));
+                        grupo = [];
+                        largo = 0;
+                    }
+                };
+
+                parrafos.forEach(parrafo => {
+                    if (parrafo.length > MAX_FRAGMENTO) {
+                        cerrarGrupo();
+                        partirParrafo(parrafo).forEach(trozo => fragmentos.push(trozo));
+                        return;
+                    }
+                    if (largo + parrafo.length > MAX_FRAGMENTO) {
+                        cerrarGrupo();
+                    }
+                    grupo.push(parrafo);
+                    largo += parrafo.length + 2;
+                });
+                cerrarGrupo();
+
+                return fragmentos;
+            }
+
+            // Envía al servidor solo el fragmento a traducir.
+            async function traducirFragmento(texto) {
+                for (let intento = 0; intento < 3; intento++) {
+                    const response = await fetch(URL_TRADUCIR, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRF-TOKEN': TOKEN
+                        },
+                        body: JSON.stringify({ texto: texto, origen: idiomaOrigen })
+                    });
+
+                    // Límite de peticiones alcanzado: esperar y reintentar.
+                    if (response.status === 429) {
+                        await esperar(5000);
+                        continue;
+                    }
+
+                    let data = null;
+                    try {
+                        data = await response.json();
+                    } catch (e) {
+                        data = null;
+                    }
+
+                    if (!response.ok || !data || data.error) {
+                        throw new Error((data && data.error) || 'Error del servidor (' + response.status + ')');
+                    }
+
+                    if (data.origen) {
+                        idiomaOrigen = data.origen;
+                    }
+                    return data.traducido;
+                }
+
+                throw new Error('Demasiadas peticiones seguidas. Intenta de nuevo en un minuto.');
+            }
 
             // Mostrar/ocultar botón flotante según selección
             document.addEventListener('selectionchange', function() {
                 const seleccion = window.getSelection();
                 const textoSeleccionado = seleccion.toString().trim();
-                
+
                 if (textoSeleccionado.length > 0) {
                     floatingBtn.classList.remove('hidden');
                     selectionLength.textContent = textoSeleccionado.length;
@@ -186,65 +306,70 @@
             // Traducir todo el texto
             btnTraducirTodo.addEventListener('click', async function() {
                 if (traduccionEnProgreso) return;
-                
+
+                // Ya se tradujo antes: solo volver a mostrarlo.
+                if (traduccionLista) {
+                    textoOriginal.classList.add('hidden');
+                    textoTraducido.classList.remove('hidden');
+                    return;
+                }
+
                 traduccionEnProgreso = true;
-                progressContainer.classList.remove('hidden');
+                cancelarTraduccion = false;
                 btnTraducirTodo.disabled = true;
-                
-                const chunkSize = 500;
-                const totalChunks = Math.ceil(textoCompleto.length / chunkSize);
-                traduccionCompleta = '';
-                
-                for (let i = 0; i < totalChunks; i++) {
-                    const inicio = i * chunkSize;
-                    const fin = Math.min((i + 1) * chunkSize, textoCompleto.length);
-                    
+                progressContainer.classList.remove('hidden');
+                progressBar.style.width = '0%';
+                progressText.textContent = '0%';
+
+                const fragmentos = dividirEnFragmentos(textoCompleto);
+                const traducidos = [];
+                let error = null;
+
+                // El texto traducido se va mostrando a medida que llega.
+                textoTraducido.textContent = '';
+                textoOriginal.classList.add('hidden');
+                textoTraducido.classList.remove('hidden');
+
+                for (let i = 0; i < fragmentos.length; i++) {
+                    if (cancelarTraduccion) break;
+
+                    progressMessage.textContent = `Traduciendo fragmento ${i + 1} de ${fragmentos.length}...`;
+
                     try {
-                        const response = await fetch('{{ route("public-search.traducir") }}', {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'X-CSRF-TOKEN': '{{ csrf_token() }}'
-                            },
-                            body: JSON.stringify({
-                                texto: textoCompleto,
-                                inicio: inicio,
-                                fin: fin
-                            })
-                        });
-                        
-                        const data = await response.json();
-                        
-                        if (data.error) {
-                            throw new Error(data.error);
-                        }
-                        
-                        traduccionCompleta += data.traducido + ' ';
-                        
-                        // Actualizar progreso
-                        const progreso = Math.round(((i + 1) / totalChunks) * 100);
-                        progressBar.style.width = progreso + '%';
-                        progressText.textContent = progreso + '%';
-                        progressMessage.textContent = `Traduciendo fragmento ${i + 1} de ${totalChunks}...`;
-                        
-                        // Pequeña pausa para no sobrecargar
-                        await new Promise(resolve => setTimeout(resolve, 100));
-                        
-                    } catch (error) {
-                        console.error('Error al traducir:', error);
-                        progressMessage.textContent = 'Error en la traducción: ' + error.message;
+                        traducidos.push(await traducirFragmento(fragmentos[i]));
+                    } catch (e) {
+                        console.error('Error al traducir:', e);
+                        error = e;
                         break;
                     }
+
+                    textoTraducido.textContent = traducidos.join('\n\n');
+
+                    const progreso = Math.round(((i + 1) / fragmentos.length) * 100);
+                    progressBar.style.width = progreso + '%';
+                    progressText.textContent = progreso + '%';
                 }
-                
-                // Mostrar resultado
-                textoOriginal.classList.add('hidden');
-                textoTraducido.textContent = traduccionCompleta.trim();
-                textoTraducido.classList.remove('hidden');
-                progressContainer.classList.add('hidden');
-                
+
                 btnTraducirTodo.disabled = false;
                 traduccionEnProgreso = false;
+
+                if (cancelarTraduccion) {
+                    return;
+                }
+
+                if (error) {
+                    // Se conserva lo traducido hasta el fallo y se explica qué pasó.
+                    progressMessage.textContent = 'La traducción se detuvo: ' + error.message
+                        + (traducidos.length ? ' Se muestra lo traducido hasta ese punto.' : '');
+                    if (!traducidos.length) {
+                        textoTraducido.classList.add('hidden');
+                        textoOriginal.classList.remove('hidden');
+                    }
+                    return;
+                }
+
+                traduccionLista = true;
+                progressContainer.classList.add('hidden');
             });
 
             // Traducir selección (botón flotante)
@@ -258,7 +383,12 @@
                 }
                 
                 if (seleccionEnProgreso) return;
-                
+
+                if (textoSeleccionado.length > MAX_SELECCION) {
+                    alert('La selección es demasiado larga. Selecciona un fragmento más corto o usa el botón "Traducir".');
+                    return;
+                }
+
                 seleccionEnProgreso = true;
                 cancelarSeleccion = false;
                 selectionProgressModal.classList.remove('hidden');
@@ -284,29 +414,16 @@
                     
                     selectionProgressMessage.textContent = 'Analizando texto seleccionado...';
                     
-                    const response = await fetch('{{ route("public-search.traducir") }}', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRF-TOKEN': '{{ csrf_token() }}'
-                        },
-                        body: JSON.stringify({
-                            texto: textoSeleccionado,
-                            inicio: 0,
-                            fin: textoSeleccionado.length
-                        })
-                    });
-                    
-                    const data = await response.json();
-                    
-                    if (data.error) {
-                        throw new Error(data.error);
+                    const traducido = await traducirFragmento(textoSeleccionado);
+
+                    if (cancelarSeleccion) {
+                        return;
                     }
-                    
+
                     // Reemplazar el texto seleccionado con la traducción
                     const range = seleccion.getRangeAt(0);
                     range.deleteContents();
-                    range.insertNode(document.createTextNode(data.traducido));
+                    range.insertNode(document.createTextNode(traducido));
                     
                     // Completar progreso
                     selectionProgressBar.style.width = '100%';
@@ -337,10 +454,10 @@
 
             // Mostrar texto original
             btnReset.addEventListener('click', function() {
+                cancelarTraduccion = true;
                 textoOriginal.classList.remove('hidden');
                 textoTraducido.classList.add('hidden');
                 progressContainer.classList.add('hidden');
-                traduccionCompleta = '';
             });
 
             const btnTraducirTitulo = document.getElementById('btn-traducir-titulo');

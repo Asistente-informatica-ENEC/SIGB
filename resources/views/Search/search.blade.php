@@ -52,6 +52,8 @@
             </div>
             <h1 class="text-2xl font-bold mb-6 text-center text-gray-800">Buscar libro o recurso bibliográfico</h1>
 
+            @include('Search.partials.avisos')
+
             <form action="{{ url('/search/results') }}" method="GET">
                 <div class="mb-6">
                     <label for="q" class="block text-sm font-medium text-gray-700 mb-2">Término de búsqueda:</label>
@@ -61,6 +63,9 @@
                         name="q"
                         class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                         placeholder="Ingresa el título, autor o tema del libro..."
+                        value="{{ old('q') }}"
+                        minlength="2"
+                        maxlength="200"
                         required
                     >
                 </div>

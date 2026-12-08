@@ -277,6 +277,7 @@
                     this.startSearch();
                     const response = await this.initiateSearch(searchData);
                     this.searchId = response.search_id;
+                    this.searchStartedAt = Date.now();
                     this.setupSourcesStatus(searchData.sources);
                     this.pollProgress();
                 } catch (error) {
@@ -290,14 +291,23 @@
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
+                        'Accept': 'application/json',
                         'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content
                     },
                     body: JSON.stringify(searchData)
                 });
 
                 if (!response.ok) {
-                    const error = await response.json();
-                    throw new Error(error.message || 'Error al iniciar búsqueda');
+                    let error = {};
+                    try {
+                        error = await response.json();
+                    } catch (e) {
+                        error = {};
+                    }
+                    const fallback = response.status === 429
+                        ? 'Demasiadas búsquedas seguidas. Espera un momento.'
+                        : 'Error al iniciar búsqueda';
+                    throw new Error(error.message || fallback);
                 }
 
                 return response.json();
@@ -337,31 +347,85 @@
             async pollProgress() {
                 if (!this.searchId || !this.isSearching) return;
 
+                // Tiempo máximo de espera: el job tiene 120 s, más margen de cola.
+                const elapsed = Date.now() - this.searchStartedAt;
+                if (elapsed > 180000) {
+                    this.failSearch('La búsqueda está tardando demasiado. Intenta nuevamente en unos minutos.');
+                    return;
+                }
+
+                let progress = null;
                 try {
-                    const response = await fetch(`/search/progress/${this.searchId}`);
-                    
+                    const response = await fetch(`/search/progress/${this.searchId}`, {
+                        headers: { 'Accept': 'application/json' }
+                    });
+
                     if (response.ok) {
-                        const progress = await response.json();
-                        this.updateProgress(progress);
-                        
-                        if (progress.percentage < 100) {
-                            setTimeout(() => this.pollProgress(), 1000);
-                        } else {
-                            this.loadResults();
-                        }
-                    } else {
-                        setTimeout(() => this.pollProgress(), 2000);
+                        progress = await response.json();
+                    } else if (response.status === 404) {
+                        this.failSearch('La búsqueda expiró o no existe. Inicia una nueva búsqueda.');
+                        return;
                     }
                 } catch (error) {
                     console.error('Error polling progress:', error);
-                    setTimeout(() => this.pollProgress(), 2000);
                 }
+
+                if (!this.isSearching) return;
+
+                if (progress) {
+                    this.updateProgress(progress);
+
+                    if (progress.status === 'failed') {
+                        this.failSearch(progress.message || 'La búsqueda falló inesperadamente.');
+                        return;
+                    }
+
+                    if (progress.percentage >= 100) {
+                        this.loadResults();
+                        return;
+                    }
+
+                    // Sigue "en cola" tras 20 s: no hay ningún worker procesando búsquedas.
+                    if (progress.status === 'queued' && elapsed > 20000) {
+                        this.failSearch('El procesador de búsquedas no está activo. Usa la búsqueda rápida o avisa al administrador.');
+                        return;
+                    }
+                }
+
+                setTimeout(() => this.pollProgress(), progress ? 1000 : 2000);
+            }
+
+            failSearch(message) {
+                this.showError(message);
+                this.stopSearch();
+                this.progressContainer.classList.add('hidden');
+            }
+
+            // Escapa texto que viene de las APIs externas antes de insertarlo como HTML.
+            esc(value) {
+                return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+                    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+                }[c]));
             }
 
             updateProgress(progress) {
                 this.progressBar.style.width = progress.percentage + '%';
                 this.progressPercentage.textContent = progress.percentage + '%';
                 this.progressMessage.textContent = progress.message;
+
+                const labels = {
+                    pending: ['Esperando...', 'text-gray-500'],
+                    searching: ['Buscando...', 'text-blue-600'],
+                    done: ['Listo', 'text-green-600'],
+                    error: ['No disponible', 'text-red-600'],
+                };
+                Object.entries(progress.sources || {}).forEach(([source, state]) => {
+                    const el = document.getElementById(`status-${source}`);
+                    if (el && labels[state]) {
+                        el.textContent = labels[state][0];
+                        el.className = `text-sm ${labels[state][1]}`;
+                    }
+                });
             }
 
             async loadResults() {
@@ -386,6 +450,9 @@
 
             displayResults(results) {
                 this.results = results;
+                if (results && typeof results.aviso === 'string') {
+                    this.showError(results.aviso);
+                }
                 this.createResultsTabs();
                 this.resultsContainer.classList.remove('hidden');
             }
@@ -395,7 +462,10 @@
                 this.resultsContent.innerHTML = '';
                 
                 let firstTab = true;
-                const sources = Object.keys(this.results).filter(key => key !== 'completed');
+                const sources = Object.keys(this.results).filter(key => {
+                    const value = this.results[key];
+                    return key !== 'completed' && value !== null && typeof value === 'object';
+                });
                 
                 console.log('Creating tabs for sources:', sources);
                 
@@ -467,7 +537,7 @@
                                 </svg>
                             </div>
                             <p class="text-gray-600">Error al buscar en ${this.getSourceName(source)}</p>
-                            <p class="text-sm text-gray-500 mt-1">${data?.error || 'Error desconocido'}</p>
+                            <p class="text-sm text-gray-500 mt-1">${this.esc(data?.error || 'Error desconocido')}</p>
                         </div>
                     `;
                 }
@@ -512,27 +582,24 @@
                     authors = result.autores;
                 }
                 
+                const esc = (value) => this.esc(value);
+
                 return `
                     <div class="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow">
-                        <h4 class="font-semibold text-lg text-gray-800 mb-2">${title}</h4>
-                        ${originalTitle && originalTitle !== title ? `<p class="text-sm text-gray-600 mb-2">Título original: ${originalTitle}</p>` : ''}
-                        ${authors ? `<p class="text-sm text-gray-600 mb-2">Autores: ${authors}</p>` : ''}
-                        ${result.fecha_pub ? `<p class="text-sm text-gray-600 mb-2">Fecha: ${result.fecha_pub}</p>` : ''}
-                        ${result.fuente ? `<p class="text-sm text-gray-600 mb-2">Fuente: ${result.fuente}</p>` : ''}
-                        ${result.idioma ? `<p class="text-sm text-gray-600 mb-2">Idioma: ${result.idioma.toUpperCase()}</p>` : ''}
+                        <h4 class="font-semibold text-lg text-gray-800 mb-2">${esc(title)}</h4>
+                        ${originalTitle && originalTitle !== title ? `<p class="text-sm text-gray-600 mb-2">Título original: ${esc(originalTitle)}</p>` : ''}
+                        ${authors ? `<p class="text-sm text-gray-600 mb-2">Autores: ${esc(authors)}</p>` : ''}
+                        ${result.fecha_pub ? `<p class="text-sm text-gray-600 mb-2">Fecha: ${esc(result.fecha_pub)}</p>` : ''}
+                        ${result.fuente ? `<p class="text-sm text-gray-600 mb-2">Fuente: ${esc(result.fuente)}</p>` : ''}
+                        ${result.idioma ? `<p class="text-sm text-gray-600 mb-2">Idioma: ${esc(String(result.idioma).toUpperCase())}</p>` : ''}
                         <div class="flex justify-between items-center mt-3">
-                            <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">${this.getSourceName(source)}</span>
-                            <a href="/public-search/ver/${source}/${result.id}${result.url_texto ? '?url_texto=' + encodeURIComponent(result.url_texto) : ''}" 
+                            <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">${esc(this.getSourceName(source))}</span>
+                            <a href="/public-search/ver/${encodeURIComponent(source)}/${encodeURIComponent(result.id)}"
                                class="text-blue-600 hover:text-blue-800 text-sm font-medium">
                                 Ver detalles →
                             </a>
                         </div>
                     </div>
-
-                    
-
-
-
                 `;
             }
 
@@ -542,7 +609,7 @@
                     'pubmed': 'PubMed',
                     'pmc': 'PMC'
                 };
-                return names[source] || source;
+                return names[source] || this.esc(source);
             }
 
             cancelSearch() {

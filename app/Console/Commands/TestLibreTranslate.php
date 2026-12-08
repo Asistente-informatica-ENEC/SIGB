@@ -31,9 +31,9 @@ class TestLibreTranslate extends Command
 
         // Mostrar configuración
         $this->info('Configuration:');
-        $this->line('URL: ' . env('LIBRETRANSLATE_URL', 'http://localhost:5000'));
-        $this->line('Timeout: ' . env('LIBRETRANSLATE_TIMEOUT', 30) . 's');
-        $this->line('API Key: ' . (env('LIBRETRANSLATE_API_KEY') ? 'Configured' : 'Not configured'));
+        $this->line('URL: ' . config('services.libretranslate.url'));
+        $this->line('Timeout: ' . config('services.libretranslate.timeout') . 's');
+        $this->line('API Key: ' . (config('services.libretranslate.api_key') ? 'Configured' : 'Not configured'));
         $this->newLine();
 
         // Probar conexión

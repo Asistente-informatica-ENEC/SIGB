@@ -38,7 +38,9 @@ return [
             'driver' => 'database',
             'table' => 'jobs',
             'queue' => 'default',
-            'retry_after' => 90,
+            // Debe ser mayor que el timeout del job más largo (SearchExternalApisJob: 120 s).
+            // Con un valor menor, la cola vuelve a entregar el job mientras sigue en ejecución.
+            'retry_after' => 180,
             'after_commit' => false,
         ],
 

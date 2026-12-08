@@ -20,40 +20,60 @@
             ← Regresar a búsqueda
         </a>
 
+        <div class="mt-4">
+            @include('Search.partials.avisos')
+
+            @if(!empty($terminos) && count($terminos) > 1)
+                <p class="text-sm text-gray-600 mb-2">
+                    Términos buscados: {{ implode(' · ', $terminos) }}
+                </p>
+            @endif
+
+            @if(!empty($traduccionFallida))
+                <div class="mb-4 p-4 border border-yellow-200 rounded-lg bg-yellow-50 text-yellow-800" role="alert">
+                    El servicio de traducción no está disponible en este momento: la búsqueda se hizo solo con el
+                    término original y algunos títulos aparecen sin traducir.
+                </div>
+            @endif
+        </div>
+
         {{-- Project Gutenberg Results --}}
         <h2 class="text-xl font-semibold mt-6 mb-4">Project Gutenberg</h2>
-        @if($gutenberg->count() === 0)
-            <div class="mb-4 p-4 border rounded bg-red-50 text-red-700">
-                No se pudo obtener resultados de Project Gutenberg en este momento. Intente más tarde.
+        @if(!empty($errores['gutenberg']))
+            <div class="mb-4 p-4 border rounded bg-red-50 text-red-700" role="alert">
+                {{ $errores['gutenberg'] }}
             </div>
-        @endif
-        @forelse($gutenberg as $book)
-            <div class="mb-4 p-4 border rounded bg-gray-50">
-                <a
-                    href="{{ route('public-search.ver', ['fuente' => 'gutenberg', 'id' => $book['id'], 'url_texto' => urlencode($book['url_texto'])]) }}"
-                    class="text-blue-700 text-lg font-semibold hover:underline"
-                    target="_blank"
-                >
-                    {{ $book['titulo_traducido'] }}
-                </a>
-                <p class="text-xs text-gray-500 mt-1">Idioma: {{ strtoupper($book['idioma']) }}</p>
-                <p class="text-sm italic text-gray-600">Título original: {{ $book['titulo_original'] }}</p>
-                @if(!empty($book['autores']))
-                    <p class="text-sm text-gray-800">Autor(es): {{ implode(', ', $book['autores']) }}</p>
-                @endif
-                <div>
+        @else
+            @forelse($gutenberg as $book)
+                <div class="mb-4 p-4 border rounded bg-gray-50">
                     <a
-                        href="{{ route('public-search.ver', ['fuente' => 'gutenberg', 'id' => $book['id'], 'url_texto' => urlencode($book['url_texto'])]) }}"
-                        class="text-blue-600 hover:underline"
+                        href="{{ route('public-search.ver', ['fuente' => 'gutenberg', 'id' => $book['id']]) }}"
+                        class="text-blue-700 text-lg font-semibold hover:underline"
                         target="_blank"
                     >
-                        Ver texto
+                        {{ $book['titulo_traducido'] }}
                     </a>
+                    <p class="text-xs text-gray-500 mt-1">Idioma: {{ strtoupper($book['idioma']) }}</p>
+                    @if($book['titulo_original'] !== $book['titulo_traducido'])
+                        <p class="text-sm italic text-gray-600">Título original: {{ $book['titulo_original'] }}</p>
+                    @endif
+                    @if(!empty($book['autores']))
+                        <p class="text-sm text-gray-800">Autor(es): {{ implode(', ', $book['autores']) }}</p>
+                    @endif
+                    <div>
+                        <a
+                            href="{{ route('public-search.ver', ['fuente' => 'gutenberg', 'id' => $book['id']]) }}"
+                            class="text-blue-600 hover:underline"
+                            target="_blank"
+                        >
+                            Ver texto
+                        </a>
+                    </div>
                 </div>
-            </div>
-        @empty
-            <p class="text-gray-500">No se encontraron resultados en Project Gutenberg.</p>
-        @endforelse
+            @empty
+                <p class="text-gray-500">No se encontraron resultados en Project Gutenberg.</p>
+            @endforelse
+        @endif
 
         {{-- Paginación --}}
         @if($gutenberg->hasPages())
@@ -65,24 +85,31 @@
 
         {{-- PMC Results --}}
         <h2 class="text-xl font-semibold mt-6 mb-2">PubMed Central (PMC)</h2>
-        @if($pmcResults->count() === 0)
-            <div class="mb-4 p-4 border rounded bg-red-50 text-red-700">
-                No se pudo obtener resultados de PubMed Central en este momento. Intente más tarde.
+        @if(!empty($errores['pmc']))
+            <div class="mb-4 p-4 border rounded bg-red-50 text-red-700" role="alert">
+                {{ $errores['pmc'] }}
             </div>
+        @else
+            @forelse($pmcResults as $pmc)
+                <div class="mb-4 p-4 border rounded bg-gray-50">
+                    <a
+                        href="{{ route('public-search.ver', ['fuente' => 'pmc', 'id' => $pmc['id']]) }}"
+                        class="text-blue-700 text-lg font-semibold hover:underline"
+                        target="_blank"
+                    >
+                        {{ $pmc['titulo_traducido'] ?? $pmc['titulo'] }}
+                    </a>
+                    @if(($pmc['titulo_traducido'] ?? $pmc['titulo']) !== $pmc['titulo'])
+                        <p class="text-sm italic text-gray-600">Título original: {{ $pmc['titulo'] }}</p>
+                    @endif
+                    @if(!empty($pmc['fuente']) || !empty($pmc['fecha_pub']))
+                        <p class="text-xs text-gray-500 mt-1">{{ implode(' · ', array_filter([$pmc['fuente'] ?? '', $pmc['fecha_pub'] ?? ''])) }}</p>
+                    @endif
+                </div>
+            @empty
+                <p class="text-gray-500">No se encontraron resultados en PubMed Central.</p>
+            @endforelse
         @endif
-        @forelse($pmcResults as $pmc)
-            <div class="mb-4 p-4 border rounded bg-gray-50">
-                <a
-                    href="{{ route('public-search.ver', ['fuente' => 'pmc', 'id' => $pmc['id']]) }}"
-                    class="text-blue-700 text-lg font-semibold hover:underline"
-                    target="_blank"
-                >
-                    {{ $pmc['titulo_traducido'] ?? $pmc['titulo'] }}
-                </a>
-            </div>
-        @empty
-            <p class="text-gray-500">No se encontraron resultados en PubMed Central.</p>
-        @endforelse
 
         {{-- Paginación PMC --}}
         @if($pmcResults->hasPages())
@@ -93,29 +120,35 @@
 
         {{-- PubMed Results --}}
         <h2 class="text-xl font-semibold mt-6 mb-2">PubMed (NIH)</h2>
-        @if($pubmedResults->count() === 0)
-            <div class="mb-4 p-4 border rounded bg-red-50 text-red-700">
-                No se pudo obtener resultados de PubMed en este momento. Intente más tarde.
+        @if(!empty($errores['pubmed']))
+            <div class="mb-4 p-4 border rounded bg-red-50 text-red-700" role="alert">
+                {{ $errores['pubmed'] }}
             </div>
+        @else
+            @forelse($pubmedResults as $pubmed)
+                <div class="mb-4 p-4 border rounded bg-gray-50">
+                    <a
+                        href="{{ route('public-search.ver', ['fuente' => 'pubmed', 'id' => $pubmed['id']]) }}"
+                        class="text-blue-700 text-lg font-semibold hover:underline"
+                        target="_blank"
+                    >
+                        {{ $pubmed['titulo_traducido'] ?? $pubmed['titulo'] }}
+                    </a>
+                    @if(($pubmed['titulo_traducido'] ?? $pubmed['titulo']) !== $pubmed['titulo'])
+                        <p class="text-sm italic text-gray-600">Título original: {{ $pubmed['titulo'] }}</p>
+                    @endif
+                    @if(!empty($pubmed['fuente']) || !empty($pubmed['fecha_pub']))
+                        <p class="text-xs text-gray-500 mt-1">{{ implode(' · ', array_filter([$pubmed['fuente'] ?? '', $pubmed['fecha_pub'] ?? ''])) }}</p>
+                    @endif
+                </div>
+            @empty
+                <p class="text-gray-500">No se encontraron resultados en PubMed.</p>
+            @endforelse
         @endif
-        @forelse($pubmedResults as $pubmed)
-            <div class="mb-4 p-4 border rounded bg-gray-50">
-                <a
-                    href="{{ route('public-search.ver', ['fuente' => 'pubmed', 'id' => $pubmed['id']]) }}"
-                    class="text-blue-700 text-lg font-semibold hover:underline"
-                    target="_blank"
-                >
-                    {{ $pubmed['titulo_traducido'] ?? $pubmed['titulo'] }}
-                </a>
-            </div>
-        @empty
-            <p class="text-gray-500">No se encontraron resultados en PubMed.</p>
-        @endforelse
 
         {{-- Paginación PubMed --}}
         @if($pubmedResults->hasPages())
-            <div class="mt-6 p-4 bg-purple-50 rounded-lg border border-purple-200"> 
-                
+            <div class="mt-6 p-4 bg-purple-50 rounded-lg border border-purple-200">
                 {{ $pubmedResults->links('vendor.pagination.custom') }}
             </div>
         @endif

@@ -32,7 +32,7 @@ class ProcessSearchQueue extends Command
         
         // Ejecutar el worker de colas específicamente para búsquedas
         $this->call('queue:work', [
-            '--queue' => 'searches',
+            '--queue' => 'default',
             '--timeout' => $timeout,
             '--tries' => 2,
             '--delay' => 3,

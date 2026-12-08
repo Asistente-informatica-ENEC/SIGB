@@ -21,14 +21,14 @@ php artisan config:clear
 php artisan cache:clear
 
 # Iniciar el worker
-echo "⚡ Iniciando worker de cola 'searches'..."
+echo "⚡ Iniciando worker de cola 'default'..."
 echo "💡 Para detener el worker, presiona Ctrl+C"
 echo "📊 Logs se mostrarán en tiempo real..."
 echo ""
 
 # Ejecutar el worker con configuración optimizada para búsquedas
 php artisan queue:work \
-    --queue=searches \
+    --queue=default \
     --timeout=120 \
     --tries=2 \
     --delay=3 \

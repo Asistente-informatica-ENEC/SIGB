@@ -4,30 +4,42 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use App\Services\TranslationService;
 use App\Services\ExternalApiService;
+use App\Services\LibrarySearchService;
 use App\Exceptions\ExternalApiException;
 use App\Exceptions\TranslationServiceException;
 use App\Jobs\SearchExternalApisJob;
 
 class PublicSearchController extends Controller
 {
+    /** Resultados por página en la búsqueda normal. */
+    protected const PER_PAGE = 10;
+
+    /** Longitud máxima (caracteres) de un fragmento a traducir por AJAX. */
+    protected const MAX_FRAGMENT_LENGTH = 5000;
+
     protected $translationService;
     protected $apiService;
+    protected $searchService;
 
-    public function __construct(TranslationService $translationService, ExternalApiService $apiService)
-    {
+    public function __construct(
+        TranslationService $translationService,
+        ExternalApiService $apiService,
+        LibrarySearchService $searchService
+    ) {
         $this->translationService = $translationService;
         $this->apiService = $apiService;
+        $this->searchService = $searchService;
     }
 
     public function buscar()
     {
-        return view('search.search');
+        return view('Search.search');
     }
 
     /**
@@ -35,19 +47,31 @@ class PublicSearchController extends Controller
      */
     public function buscarAsync(Request $request)
     {
-        $request->validate([
-            'q' => 'required|string|min:2|max:500',
-            'sources' => 'sometimes|array',
+        $validator = Validator::make($request->all(), [
+            'q' => 'required|string|min:2|max:200',
+            'sources' => 'sometimes|array|min:1',
             'sources.*' => 'in:gutenberg,pubmed,pmc',
-            'lang' => 'sometimes|string|in:es,en,fr,de'
-        ]);
+            'lang' => 'sometimes|nullable|string|in:es,en,fr,de',
+        ], $this->validationMessages());
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first()], 422);
+        }
 
         $searchId = Str::uuid()->toString();
-        $searchTerm = $request->input('q');
-        $sources = $request->input('sources', ['gutenberg', 'pubmed', 'pmc']);
-        $targetLanguage = $request->input('lang', 'es');
+        $searchTerm = trim($request->input('q'));
+        $sources = array_values(array_unique($request->input('sources', LibrarySearchService::SOURCES)));
+        $targetLanguage = $request->input('lang') ?: 'es';
 
-        // Dispatch job asíncrono
+        // El progreso existe desde el primer momento: así la página distingue
+        // "en cola" de "búsqueda inexistente o expirada".
+        Cache::put("search_progress_{$searchId}", [
+            'percentage' => 0,
+            'message' => 'En cola...',
+            'status' => 'queued',
+            'timestamp' => now()->toISOString(),
+        ], 3600);
+
         SearchExternalApisJob::dispatch($searchId, $searchTerm, $sources, $targetLanguage);
 
         return response()->json([
@@ -63,7 +87,7 @@ class PublicSearchController extends Controller
     public function getSearchProgress(string $searchId)
     {
         $progress = Cache::get("search_progress_{$searchId}");
-        
+
         if (!$progress) {
             return response()->json([
                 'error' => 'Búsqueda no encontrada o expirada'
@@ -79,19 +103,8 @@ class PublicSearchController extends Controller
     public function getSearchResults(string $searchId)
     {
         $results = Cache::get("search_results_{$searchId}");
-        
-        Log::info('Getting search results', [
-            'search_id' => $searchId,
-            'results_found' => $results !== null,
-            'results_summary' => $results ? array_map(function($result) {
-                return [
-                    'success' => $result['success'] ?? false,
-                    'count' => count($result['results'] ?? [])
-                ];
-            }, $results) : null
-        ]);
-        
-        if (!$results) {
+
+        if (!is_array($results)) {
             return response()->json([
                 'error' => 'Resultados no encontrados o expirados'
             ], 404);
@@ -105,71 +118,41 @@ class PublicSearchController extends Controller
      */
     public function buscarAsyncView()
     {
-        return view('search.async-search');
+        return view('Search.async-search');
     }
 
     /**
-     * Método de prueba para verificar APIs
+     * Método de prueba para verificar APIs (ruta disponible solo en entorno local)
      */
     public function testApis()
     {
         $results = [];
-        
-        try {
-            // Test Gutenberg
-            $gutenbergResult = $this->apiService->searchGutenberg('shakespeare', 1);
-            $results['gutenberg'] = [
-                'success' => $gutenbergResult['success'] ?? false,
-                'count' => count($gutenbergResult['results'] ?? []),
-                'sample' => array_slice($gutenbergResult['results'] ?? [], 0, 2)
-            ];
-        } catch (\Exception $e) {
-            $results['gutenberg'] = ['error' => $e->getMessage()];
-        }
 
-        try {
-            // Test PubMed
-            $pubmedResult = $this->apiService->searchPubMed('cancer', 5);
-            $results['pubmed'] = [
-                'success' => $pubmedResult['success'] ?? false,
-                'count' => count($pubmedResult['results'] ?? []),
-                'sample' => array_slice($pubmedResult['results'] ?? [], 0, 2)
+        foreach (['gutenberg' => 'shakespeare', 'pubmed' => 'cancer', 'pmc' => 'medicine'] as $source => $term) {
+            $result = $this->searchService->search($source, $term);
+            $results[$source] = [
+                'success' => $result['success'],
+                'count' => count($result['results']),
+                'error' => $result['error'] ?? null,
+                'sample' => array_slice($result['results'], 0, 2),
             ];
-        } catch (\Exception $e) {
-            $results['pubmed'] = ['error' => $e->getMessage()];
-        }
-
-        try {
-            // Test PMC
-            $pmcResult = $this->apiService->searchPMC('medicine', 5);
-            $results['pmc'] = [
-                'success' => $pmcResult['success'] ?? false,
-                'count' => count($pmcResult['results'] ?? []),
-                'sample' => array_slice($pmcResult['results'] ?? [], 0, 2)
-            ];
-        } catch (\Exception $e) {
-            $results['pmc'] = ['error' => $e->getMessage()];
         }
 
         return response()->json($results);
     }
 
     /**
-     * Método de prueba para búsqueda asíncrona (sin CSRF para testing)
+     * Método de prueba para búsqueda asíncrona (ruta disponible solo en entorno local)
      */
     public function testAsyncSearch(Request $request)
     {
         $searchId = Str::uuid()->toString();
-        $searchTerm = $request->get('q', 'shakespeare');
-        $sources = $request->get('sources', ['gutenberg']);
-        
-        Log::info('Test async search initiated', [
-            'search_id' => $searchId,
-            'search_term' => $searchTerm,
-            'sources' => $sources
-        ]);
+        $searchTerm = (string) $request->query('q', 'shakespeare');
+        $sources = array_values(array_intersect(
+            (array) $request->query('sources', ['gutenberg']),
+            LibrarySearchService::SOURCES
+        )) ?: ['gutenberg'];
 
-        // Dispatch job asíncrono
         SearchExternalApisJob::dispatch($searchId, $searchTerm, $sources, 'es');
 
         return response()->json([
@@ -181,365 +164,219 @@ class PublicSearchController extends Controller
         ]);
     }
 
+    /**
+     * Búsqueda normal: consulta las tres fuentes y muestra los resultados paginados.
+     */
     public function resultados(Request $request)
     {
-        $query = $request->input('q');
-        $lang = $request->input('lang', 'es');
+        $validator = Validator::make($request->query(), [
+            'q' => 'required|string|min:2|max:200',
+        ], $this->validationMessages());
 
-        // Traducir a múltiples idiomas usando el servicio
-        $idiomas = ['en', 'de', 'fr'];
-        $traducciones = $this->translationService->translateToMultipleLanguages($query, $idiomas);
-
-        // Log de depuración: mostrar términos originales y traducidos
-        \Log::info('Términos de búsqueda para Gutendex', [
-            'original' => $query,
-            'traducciones' => $traducciones
-        ]);
-
-        // Construir array de términos para buscar en Gutendex (original + traducciones)
-        $terminos = array_filter(array_merge([$query], $traducciones));
-        $terminoBusqueda = implode(' OR ', $terminos);
-
-        // Log de depuración: mostrar consulta final enviada a Gutendex
-        \Log::info('Consulta enviada a Gutendex', [
-            'url' => 'https://gutendex.com/books',
-            'params' => ['search' => $terminoBusqueda]
-        ]);
-
-
-
-
-
-        // Inicializar $gutenberg con colección vacía
-        $gutenberg = collect([]);
-        
-        // Búsqueda en Gutenberg usando el servicio
-        try {
-            $gutenbergResponse = $this->apiService->searchGutenberg($terminoBusqueda, 1);
-            $gutenbergResults = $gutenbergResponse['results'] ?? [];
-        } catch (ExternalApiException $e) {
-            Log::warning('Gutenberg search failed', [
-                'service' => $e->getService(),
-                'error' => $e->getMessage(),
-                'context' => $e->getContext()
-            ]);
-            $gutenbergResults = [];
+        if ($validator->fails()) {
+            return redirect()->route('search.buscar')->withErrors($validator)->withInput();
         }
-        
-        // Búsqueda en PMC usando el servicio
-        $pmcResults = [];
-        try {
-            $pmcResponse = $this->apiService->searchPMC($query, 20);
-            if ($pmcResponse['success']) {
-                foreach ($pmcResponse['results'] as $article) {
-                    try {
-                        $titulo_traducido = $this->translationService->translate($article['title'], 'es');
-                    } catch (TranslationServiceException $e) {
-                        Log::info('PMC title translation failed', ['title' => $article['title']]);
-                        $titulo_traducido = $article['title'] . ' (sin traducir)';
-                    }
-                    
-                    $pmcResults[] = [
-                        'id' => $article['id'],
-                        'titulo' => $article['title'],
-                        'titulo_traducido' => $titulo_traducido,
-                    ];
-                }
+
+        $query = trim($request->query('q'));
+
+        $pageNames = ['gutenberg' => 'page', 'pmc' => 'pmc_page', 'pubmed' => 'pubmed_page'];
+        $paginators = [];
+        $errors = [];
+        $terms = [];
+
+        foreach ($pageNames as $source => $pageName) {
+            $result = $this->searchService->search($source, $query);
+
+            if (!$result['success']) {
+                $errors[$source] = $result['error'];
             }
-        } catch (ExternalApiException $e) {
-            Log::warning('PMC search failed', [
-                'service' => $e->getService(),
-                'error' => $e->getMessage(),
-                'context' => $e->getContext()
-            ]);
+            foreach ($result['terms'] ?? [] as $term) {
+                $terms[mb_strtolower($term)] = $term;
+            }
+
+            $paginator = $this->paginate($result['results'], $pageName, $request);
+
+            // Solo se traducen los títulos de la página que se muestra.
+            $paginator->setCollection(collect(
+                $this->searchService->translateTitles($paginator->items(), $source)
+            ));
+
+            $paginators[$source] = $paginator;
         }
-        
-        // Búsqueda en PubMed usando el servicio
-        $pubmedResults = [];
-        try {
-            $traducidoIngles = $this->translationService->translate($query, 'en');
-            $pubmedResponse = $this->apiService->searchPubMed($traducidoIngles, 20);
-            
-            if ($pubmedResponse['success']) {
-                foreach ($pubmedResponse['results'] as $article) {
-                    try {
-                        $titulo_traducido = $this->translationService->translate($article['title'], 'es');
-                    } catch (TranslationServiceException $e) {
-                        Log::info('PubMed title translation failed', ['title' => $article['title']]);
-                        $titulo_traducido = $article['title'] . ' (sin traducir)';
-                    }
-                    
-                    $pubmedResults[] = [
-                        'id' => $article['id'],
-                        'titulo' => $article['title'],
-                        'titulo_traducido' => $titulo_traducido
-                    ];
-                }
-            }
-        } catch (TranslationServiceException $e) {
-            Log::warning('Query translation to English failed', ['query' => $query]);
-            // Usar query original si falla la traducción
-            try {
-                $pubmedResponse = $this->apiService->searchPubMed($query, 20);
-                if ($pubmedResponse['success']) {
-                    foreach ($pubmedResponse['results'] as $article) {
-                        $pubmedResults[] = [
-                            'id' => $article['id'],
-                            'titulo' => $article['title'],
-                            'titulo_traducido' => $article['title'] . ' (sin traducir)'
-                        ];
-                    }
-                }
-            } catch (ExternalApiException $e) {
-                Log::warning('PubMed search failed', [
-                    'service' => $e->getService(),
-                    'error' => $e->getMessage(),
-                    'context' => $e->getContext()
-                ]);
-            }
-        } catch (ExternalApiException $e) {
-            Log::warning('PubMed search failed', [
-                'service' => $e->getService(),
-                'error' => $e->getMessage(),
-                'context' => $e->getContext()
-            ]);
-        }
-        
-        // Procesar y formatear resultados de Gutenberg
-        $gutenberg = collect($gutenbergResults)
-            ->unique('id')
-            ->take(20)
-            ->values()
-            ->map(function($libro) {
-                $formats = $libro['formats'] ?? [];
-                $url_texto = $formats['text/plain; charset=utf-8']
-                    ?? $formats['text/plain; charset=us-ascii']
-                    ?? null;
-                return [
-                    'id' => $libro['id'],
-                    'titulo_original' => $libro['title'] ?? 'Sin título',
-                    'titulo_traducido' => null,
-                    'autores' => array_column($libro['authors'], 'name'),
-                    'idioma' => $libro['languages'][0] ?? '',
-                    'url_texto' => $url_texto,
-                ];
-            });
-        
-        // PAGINACIÓN manual para Gutenberg
-        $page = $request->input('page', 1);
-        $perPage = 10;
-        
-        // Crear query parameters específicos para Gutenberg
-        $gutenbergQueryParams = $request->query();
-        unset($gutenbergQueryParams['pmc_page']); // Remover la página de PMC
-        unset($gutenbergQueryParams['pubmed_page']); // Remover la página de PubMed
-        
-        $paginated = new LengthAwarePaginator(
-            $gutenberg->forPage($page, $perPage),
-            $gutenberg->count(),
-            $perPage,
-            $page,
-            [
-                'path' => url()->current(), 
-                'query' => $gutenbergQueryParams,
-                'pageName' => 'page'
-            ]
-        );
 
-        // Traducir SOLO los títulos de la página actual
-        $items = $paginated->items();
-        foreach ($items as &$libro) {
-            if (!$libro['titulo_traducido']) {
-                try {
-                    $libro['titulo_traducido'] = $this->translationService->translate($libro['titulo_original'], 'es');
-                } catch (TranslationServiceException $e) {
-                    Log::info('Gutenberg title translation failed', ['title' => $libro['titulo_original']]);
-                    $libro['titulo_traducido'] = $libro['titulo_original'] . ' (sin traducir)';
-                }
-            }
-        }
-        unset($libro);
-        $paginated->setCollection(collect($items));
-
-        // Paginación para PMC
-        $pmcCollection = collect($pmcResults);
-        $pmcPage = $request->input('pmc_page', 1);
-        $pmcPerPage = 10;
-        
-        // Crear query parameters específicos para PMC
-        $pmcQueryParams = $request->query();
-        unset($pmcQueryParams['page']); // Remover la página principal
-        unset($pmcQueryParams['pubmed_page']); // Remover la página de PubMed
-        
-        $pmcPaginated = new LengthAwarePaginator(
-            $pmcCollection->forPage($pmcPage, $pmcPerPage),
-            $pmcCollection->count(),
-            $pmcPerPage,
-            $pmcPage,
-            [
-                'path' => url()->current(), 
-                'query' => $pmcQueryParams,
-                'pageName' => 'pmc_page'
-            ]
-        );
-
-
-
-        // Paginación para PubMed
-        $pubmedCollection = collect($pubmedResults);
-        $pubmedPage = $request->input('pubmed_page', 1);
-        $pubmedPerPage = 10;
-        
-        // Crear query parameters específicos para PubMed
-        $pubmedQueryParams = $request->query();
-        unset($pubmedQueryParams['page']); // Remover la página principal
-        unset($pubmedQueryParams['pmc_page']); // Remover la página de PMC
-        
-        $pubmedPaginated = new LengthAwarePaginator(
-            $pubmedCollection->forPage($pubmedPage, $pubmedPerPage),
-            $pubmedCollection->count(),
-            $pubmedPerPage,
-            $pubmedPage,
-            [
-                'path' => url()->current(), 
-                'query' => $pubmedQueryParams,
-                'pageName' => 'pubmed_page'
-            ]
-        );
-
-        return view('search.results', [
+        return view('Search.results', [
             'query' => $query,
-            'gutenberg' => $paginated,
-            'pubmedResults' => $pubmedPaginated,
-            'pmcResults' => $pmcPaginated,
+            'gutenberg' => $paginators['gutenberg'],
+            'pubmedResults' => $paginators['pubmed'],
+            'pmcResults' => $paginators['pmc'],
+            'errores' => $errors,
+            'terminos' => array_values($terms),
+            'traduccionFallida' => $this->searchService->translationFailed(),
         ]);
     }
 
-
-
-
-
-    public function ver(Request $request, $fuente, $id)
+    /**
+     * Ver un recurso (libro o artículo) con su contenido.
+     */
+    public function ver(string $fuente, string $id)
     {
+        try {
+            return match ($fuente) {
+                'gutenberg' => $this->verGutenberg((int) $id),
+                'pubmed' => $this->verPubMed($id),
+                'pmc' => $this->verPMC($id),
+                default => abort(404),
+            };
+        } catch (ExternalApiException $e) {
+            if ($e->getCode() === 404) {
+                abort(404, 'Recurso no encontrado');
+            }
+
+            Log::warning('Resource view failed', [
+                'fuente' => $fuente,
+                'id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->view('Search.view', [
+                'contenido' => '',
+                'mensaje' => 'La fuente del recurso no está disponible en este momento. Intenta nuevamente en unos minutos.',
+            ], 503);
+        }
+    }
+
+    protected function verGutenberg(int $id)
+    {
+        $book = $this->apiService->getGutenbergBook($id)['book'];
+
+        $titulo = $book['title'] ?? '';
+        $idioma = $book['languages'][0] ?? '';
         $contenido = '';
+        $mensaje = null;
 
-        if ($fuente === 'gutenberg') {
-            // Obtener metadatos del libro usando el servicio
-            $bookResponse = $this->apiService->getGutenbergBook($id);
-            
-            if (!$bookResponse['success']) {
-                abort(404, 'Libro no encontrado');
+        // La URL del texto sale de los datos del libro, nunca de la petición.
+        $textUrl = $this->apiService->gutenbergTextUrl($book);
+
+        if (!$textUrl) {
+            $mensaje = 'Este libro no tiene versión en texto plano en Project Gutenberg.';
+        } else {
+            try {
+                $contenido = $this->apiService->getBookContent($textUrl)['content'];
+            } catch (ExternalApiException $e) {
+                $mensaje = 'No se pudo descargar el texto del libro en este momento. Intenta nuevamente en unos minutos.';
             }
-            
-            $bookData = $bookResponse['book'];
-            $titulo = $bookData['title'] ?? '';
-            $titulo_traducido = $this->translationService->translate($titulo, 'es');
-            $autores = array_column($bookData['authors'] ?? [], 'name');
-            $year = $bookData['authors'][0]['birth_year'] ?? '';
-            $temas = $bookData['subjects'] ?? [];
-            $idioma = $bookData['languages'][0] ?? '';
-            $descargas = $bookData['download_count'] ?? 0;
-            
-            // Obtener el contenido del texto
-            $contenido = '';
-            $url_texto = $request->query('url_texto');
-            if ($url_texto) {
-                $url_texto = urldecode($url_texto);
-                $contentResponse = $this->apiService->getBookContent($url_texto);
-                if ($contentResponse['success']) {
-                    $contenido = $contentResponse['content'];
-                }
-            }
-            
-            return view('search.view', compact('contenido', 'titulo', 'titulo_traducido', 'autores', 'year', 'temas', 'idioma', 'descargas'));
         }
 
-        if ($fuente === 'pubmed') {
-            // Obtener el artículo usando el servicio
-            $articleResponse = $this->apiService->getPubMedArticle($id);
-            
-            if (!$articleResponse['success']) {
-                abort(404, 'Artículo no encontrado');
-            }
-            
-            $articleData = $articleResponse['article'];
-            $titulo = $articleData['title'];
-            $titulo_traducido = $this->translationService->translate($titulo, 'es');
-            $autores = $articleData['authors'];
-            $year = $articleData['year'];
-            $doi = $articleData['doi'];
-            $institucion = $articleData['institution'];
-            $contenido = $articleData['abstract'] ?: 'No hay resumen disponible para este artículo.';
-            
-            return view('search.view', compact('contenido', 'titulo', 'titulo_traducido', 'autores', 'year', 'doi', 'institucion'));
-        }
-
-        if ($fuente === 'pmc') {
-            // Obtener el artículo usando el servicio
-            $articleResponse = $this->apiService->getPMCArticle($id);
-            
-            if (!$articleResponse['success']) {
-                abort(404, 'Artículo no encontrado');
-            }
-            
-            $articleData = $articleResponse['article'];
-            $titulo = $articleData['title'];
-            $titulo_traducido = $this->translationService->translate($titulo, 'es');
-            $autores = $articleData['authors'];
-            $year = $articleData['year'];
-            $doi = $articleData['doi'];
-            
-            // Combinar abstract y contenido completo
-            $contenido = $articleData['abstract'] . "\n\n" . $articleData['content'];
-            if (empty(trim($contenido))) {
-                $contenido = 'No se pudo obtener el contenido completo del artículo.';
-            }
-            
-            return view('search.view', compact('contenido', 'titulo', 'titulo_traducido', 'autores', 'year', 'doi'));
-        }
-
-        return view('search.view', compact('contenido'));
+        return view('Search.view', [
+            'contenido' => $contenido,
+            'mensaje' => $mensaje,
+            'titulo' => $titulo,
+            'titulo_traducido' => $this->traducirTitulo($titulo, $idioma ?: null),
+            'autores' => array_values(array_filter(array_column($book['authors'] ?? [], 'name'))),
+            'temas' => $book['subjects'] ?? [],
+            'idioma' => $idioma,
+            'descargas' => $book['download_count'] ?? 0,
+            'enlace_original' => "https://www.gutenberg.org/ebooks/{$id}",
+        ]);
     }
 
-    protected function traducirTextoLargoConProgreso($texto, $target = 'es')
+    protected function verPubMed(string $id)
     {
-        return $this->translationService->translateLongText($texto, $target);
+        $response = $this->apiService->getPubMedArticle($id);
+
+        if (!$response['success']) {
+            abort(404, 'Artículo no encontrado');
+        }
+
+        $article = $response['article'];
+
+        return view('Search.view', [
+            'contenido' => $article['abstract'],
+            'mensaje' => $article['abstract'] === '' ? 'No hay resumen disponible para este artículo.' : null,
+            'titulo' => $article['title'],
+            'titulo_traducido' => $this->traducirTitulo($article['title'], 'en'),
+            'autores' => $article['authors'],
+            'year' => $article['year'],
+            'doi' => $article['doi'],
+            'institucion' => $article['institution'],
+            'idioma_contenido' => 'en',
+            'enlace_original' => "https://pubmed.ncbi.nlm.nih.gov/{$id}/",
+        ]);
     }
 
+    protected function verPMC(string $id)
+    {
+        $response = $this->apiService->getPMCArticle($id);
 
+        if (!$response['success']) {
+            abort(404, 'Artículo no encontrado');
+        }
+
+        $article = $response['article'];
+        $contenido = trim($article['abstract'] . "\n\n" . $article['content']);
+
+        $aviso = null;
+        if ($contenido !== '' && $article['content'] === '') {
+            $aviso = 'PMC no ofrece el texto completo de este artículo a través de su API; se muestra solo el resumen.';
+        }
+
+        return view('Search.view', [
+            'contenido' => $contenido,
+            'mensaje' => $contenido === '' ? 'No se pudo obtener el contenido de este artículo.' : null,
+            'aviso' => $aviso,
+            'titulo' => $article['title'],
+            'titulo_traducido' => $this->traducirTitulo($article['title'], null),
+            'autores' => $article['authors'],
+            'year' => $article['year'],
+            'doi' => $article['doi'],
+            'enlace_original' => 'https://pmc.ncbi.nlm.nih.gov/articles/PMC' . preg_replace('/^PMC/i', '', $id) . '/',
+        ]);
+    }
+
+    /**
+     * Traduce un fragmento de texto al español (lo llama el lector por AJAX).
+     *
+     * Recibe solo el fragmento en "texto" y, opcionalmente, el idioma de
+     * origen en "origen". Si no se indica, se detecta y se devuelve para que
+     * el lector lo reutilice en los fragmentos siguientes.
+     */
     public function traducirAjax(Request $request)
     {
         $texto = $request->input('texto');
-        $inicio = $request->input('inicio', 0);
-        $longitud = $request->input('fin', 2000) - $inicio;
-        
-        // Validaciones básicas
-        if (empty($texto)) {
+        $origen = $request->input('origen');
+
+        if (!is_string($texto) || trim($texto) === '') {
             return response()->json(['error' => 'No se proporcionó texto para traducir'], 400);
         }
 
-        if ($inicio < 0 || $longitud <= 0) {
-            return response()->json(['error' => 'Parámetros de rango inválidos'], 400);
+        // Compatibilidad con el formato anterior (texto completo + rango).
+        if ($request->has('inicio') || $request->has('fin')) {
+            $inicio = max(0, (int) $request->input('inicio', 0));
+            $longitud = (int) $request->input('fin', $inicio + 2000) - $inicio;
+
+            if ($longitud <= 0) {
+                return response()->json(['error' => 'Parámetros de rango inválidos'], 400);
+            }
+
+            $texto = mb_substr($texto, $inicio, $longitud);
         }
 
-        if (strlen($texto) > 50000) {
+        if (mb_strlen($texto) > self::MAX_FRAGMENT_LENGTH) {
             return response()->json(['error' => 'Texto demasiado largo para traducir'], 413);
         }
 
+        if (!is_string($origen) || !preg_match('/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/', $origen)) {
+            $origen = null;
+        }
+
         try {
-            $result = $this->translationService->translateFragment($texto, $inicio, $longitud, 'es');
-            
-            if (isset($result['error'])) {
-                return response()->json(['error' => $result['error']], 500);
-            }
-            
+            $origen = $origen ?: $this->translationService->detectLanguage(mb_substr($texto, 0, 1000));
+
             return response()->json([
-                'traducido' => $result['translated'],
-                'inicio' => $result['start'],
-                'fin' => $result['start'] + $result['length'],
-                'progreso' => $result['progress']
+                'traducido' => $this->translationService->translate($texto, 'es', $origen),
+                'origen' => $origen,
             ]);
-            
+
         } catch (TranslationServiceException $e) {
             Log::warning('AJAX translation failed', [
                 'error' => $e->getMessage(),
@@ -547,7 +384,7 @@ class PublicSearchController extends Controller
                 'target_language' => $e->getTargetLanguage(),
                 'text_length' => $e->getTextLength()
             ]);
-            
+
             $errorMessage = match($e->getCode()) {
                 503 => 'Servicio de traducción no disponible temporalmente',
                 408 => 'Tiempo de espera agotado para la traducción',
@@ -555,29 +392,71 @@ class PublicSearchController extends Controller
                 400 => 'Idioma no soportado',
                 default => 'Error en el servicio de traducción'
             };
-            
-            return response()->json(['error' => $errorMessage], $e->getCode() ?: 500);
-            
+
+            $status = in_array($e->getCode(), [400, 408, 413, 422, 503], true) ? $e->getCode() : 500;
+
+            return response()->json(['error' => $errorMessage], $status);
+
         } catch (\Exception $e) {
             Log::error('AJAX translation unexpected error', [
                 'error' => $e->getMessage(),
-                'text_length' => strlen($texto),
-                'inicio' => $inicio,
-                'longitud' => $longitud
+                'text_length' => mb_strlen($texto),
             ]);
-            
+
             return response()->json(['error' => 'Error inesperado en la traducción'], 500);
         }
     }
 
-    // Helper centralizado para llamadas seguras a APIs externas
-    protected function safeApiCall(callable $callback, $default = [])
+    /**
+     * Traduce un título al español. Devuelve '' si no hace falta o no se puede.
+     */
+    protected function traducirTitulo(string $titulo, ?string $idioma): string
     {
-        try {
-            return $callback();
-        } catch (\Exception $e) {
-            \Log::error('Error en consulta externa: ' . $e->getMessage());
-            return $default;
+        if (trim($titulo) === '' || $idioma === 'es') {
+            return '';
         }
+
+        try {
+            $traducido = $this->translationService->translate($titulo, 'es', $idioma);
+        } catch (TranslationServiceException $e) {
+            return '';
+        }
+
+        return $traducido === $titulo ? '' : $traducido;
+    }
+
+    /**
+     * Pagina una lista de resultados conservando el resto de parámetros de la URL.
+     */
+    protected function paginate(array $items, string $pageName, Request $request): LengthAwarePaginator
+    {
+        $total = count($items);
+        $lastPage = max(1, (int) ceil($total / self::PER_PAGE));
+        $page = min(max(1, (int) $request->query($pageName, 1)), $lastPage);
+
+        return new LengthAwarePaginator(
+            array_slice($items, ($page - 1) * self::PER_PAGE, self::PER_PAGE),
+            $total,
+            self::PER_PAGE,
+            $page,
+            [
+                'path' => url()->current(),
+                'query' => $request->except($pageName),
+                'pageName' => $pageName,
+            ]
+        );
+    }
+
+    protected function validationMessages(): array
+    {
+        return [
+            'q.required' => 'Escribe un término de búsqueda.',
+            'q.string' => 'El término de búsqueda no es válido.',
+            'q.min' => 'El término de búsqueda debe tener al menos 2 caracteres.',
+            'q.max' => 'El término de búsqueda no puede superar los 200 caracteres.',
+            'sources.min' => 'Selecciona al menos una fuente de búsqueda.',
+            'sources.*.in' => 'La fuente de búsqueda seleccionada no es válida.',
+            'lang.in' => 'El idioma seleccionado no es válido.',
+        ];
     }
 }
