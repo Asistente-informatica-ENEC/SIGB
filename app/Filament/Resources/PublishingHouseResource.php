@@ -3,7 +3,7 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\PublishingHouseResource\Pages;
-use App\Models\Publishing_House;
+use App\Models\Publishing_house;
 use Filament\Forms;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Form;
@@ -18,7 +18,7 @@ use Filament\Tables\Actions\DeleteBulkAction;
 
 class PublishingHouseResource extends Resource
 {
-    protected static ?string $model = Publishing_House::class;
+    protected static ?string $model = Publishing_house::class;
 
     protected static ?string $navigationIcon = 'heroicon-o-rectangle-stack';
     public static ?string $navigationGroup = 'Gestión de Biblioteca';
